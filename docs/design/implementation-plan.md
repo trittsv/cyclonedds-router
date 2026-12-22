@@ -1,0 +1,158 @@
+# Cyclone DDS Router – Implementierungsplan
+
+Stand 2026-12-20 · Grundlage: [Architektur](architecture.md) · [Review](architecture-review.md)
+
+## 1. Rahmen
+
+- **Basis:** Cyclone DDS **11.1.0**, dieselbe Version, gegen die das Review geprüft hat. Es wird aus dem Quellcode gebaut (lokal unter `.deps/`, nicht eingecheckt) und per `CMAKE_PREFIX_PATH` gefunden, so wie bei den anderen Cyclone-Repositories.
+- **In den Headern von 11.1.0 vorhanden** (geprüft):
+  - `dds_create_reader_rhc` sowie `struct dds_rhc_ops` und `ddsi_rhc_ops`. Der Store-Callback bekommt Writer-Info (GUID, Ownership, Auto-Dispose) und Serdata. `unregister_wr` meldet, dass ein Writer weg ist.
+  - `dds_forwardcdr`, `dds_takecdr`
+  - `dds_create_topic_sertype`
+  - `dds_find_topic(scope, participant, name, type_info, timeout)`
+  - `dds_create_topic_descriptor`
+  - `DDS_IGNORELOCAL_PARTICIPANT`
+- **Exportierte Symbole** einer normalen Installation (geprüft mit `nm` an einem Build von 11.1.0):
+  - vorhanden: alle oben genannten Funktionen, `ddsi_sertype_*`, `ddsi_serdata_init`, `ddsi_tkmap_lookup_instance_ref`, der XML-Parser `ddsrt_xmlp_*`
+  - **nicht exportiert:** `ddsrt_dlopen`/`ddsrt_dlsym`, `ddsrt_expand_vars`, `ddsi_tkmap_instance_ref`, `dds_rhc_default_new`
+- **Größen** der Arbeitspakete sind relativ: S (klein), M (mittel), L (groß). Zeitangaben enthält der Plan bewusst nicht.
+- **Definition of Done für jedes Arbeitspaket:**
+  - Code mit Tests in der CI grün (Linux und macOS, mit ASan/UBSan)
+  - öffentliche Header als C und C++ kompilierbar
+  - Doku zum Arbeitspaket aktualisiert
+  - die betroffenen Abnahmetests aus Abschnitt 13 der Architektur grün
+
+## 2. Überblick
+
+```
+Phase 0  Gerüst + Test-Harness
+   │
+Phase 1  Datenpfad-Spike ──▶ Gate G1 (T1–T4, Entscheidungen) ──┐
+   │                                                            │  parallel:
+Phase 2  MVP (Release 0.1)                                      │  Upstream-Track
+   │                                                            │  mit Cyclone
+Phase 3  Typen vom Nutzer, Processors, Reload, Admin (0.2)      │
+   │                                                            │
+Phase 4  Feldzugriff-Plugins, Remote-Admin (0.3) ◀──────────────┘  (wartet auf Feldzugriff)
+```
+
+## 3. Phase 0: Gerüst und Test-Harness
+
+| AP | Inhalt | Ergebnis | Größe |
+|---|---|---|---|
+| 0.1 Repository-Gerüst | Top-Level-`CMakeLists.txt` mit `find_package(CycloneDDS 11.1)`, Optionen (`BUILD_TESTING`, `WERROR`, `SANITIZER`, benannt wie in Cyclone), `cmake/`-Helfer, `package.xml`, LICENSE (EPL-2.0 OR BSD-3-Clause), NOTICE.md, CONTRIBUTING.md. Keine `.clang-format`, weil Cyclone selbst keine hat | Leeres Projekt baut und installiert | S |
+| 0.2 CI | GitHub Actions: Cyclone 11.1.0 bauen und cachen, Router bauen, ctest ausführen. Matrix Linux und macOS, Windows ab Phase 2. Jobs für Sanitizer und Header-als-C++ | Grüner Pipeline-Lauf auf einem leeren Test | S |
+| 0.3 Test-Harness | Kleine Testbibliothek: mehrere Domains in einem Prozess mit eindeutigen IDs und nur über Loopback, Testtypen per `idlc` (mit/ohne Key, langer Key, mit/ohne TypeInfo), Helfer für Writer/Reader, Warten mit Timeout, Ereignisfolgen vergleichen | Grundlage für alle Abnahmetests | M |
+
+**Stand:** Umgesetzt. Die CI-Konfiguration ist geschrieben, lief aber noch nicht auf GitHub.
+
+- **Domains im Test:** Jeder Participant bekommt eine eigene Cyclone-Domain, gemeinsame „Wire-Domains“ entstehen über `ExternalDomainId`. So läuft alles in einem Prozess und trotzdem über echtes RTPS. Ein Domain-Tag mit der Prozess-ID trennt parallel laufende Tests.
+- **Testframework:** Cyclone installiert sein `ucunit` nicht, deshalb liegt eine Kopie in `src/ucunit` und `cmake/Modules`.
+- **Thread-Sanitizer:** Braucht ein damit gebautes Cyclone. Races, deren Zugriff in Cyclone selbst liegt, sind in `tests/tsan.supp` ausgeblendet, Races im Router-Code werden gemeldet.
+
+Das Test-Harness ist kein Nebenprodukt. Jeder spätere Test hängt daran, deshalb kommt es zuerst.
+
+## 4. Phase 1: Datenpfad-Spike
+
+Ziel: Das riskanteste Stück zuerst klären, bevor eine öffentliche API festgelegt wird. Der Code entsteht schon in der Zielstruktur unter `src/core/`, darf aber hart verdrahtet sein: ein Topic, zwei bis drei Domains, keine Konfiguration und keine Plugins. Was das Gate besteht, wird weiterverwendet.
+
+| AP | Inhalt | Abnahme | Größe |
+|---|---|---|---|
+| 1.1 Reader-Cache | `ddsi_rhc_ops` (store, unregister_wr, relinquish_ownership, set_qos, free) und die nötigen `dds_rhc_ops`. FIFO mit Statusbits, Writer-GUID, Zeitstempel, Partitionen. Begrenzter Puffer mit Strategie bei Überlauf. Eigene Writer werden pro Sample über die GUID verworfen | T1 und T2 am Eingang | L |
+| 1.2 Opaque-Sertype | `ddsi_sertype_ops` und `ddsi_serdata_ops`: Payload durchreichen, Key aus Keyhash (falls vorhanden), optional die Key-Funktionen eines Typ-Deskriptors | T2 mit und ohne Keyhash, mit und ohne Typ | L |
+| 1.3 Minimale Bridge | Ein Participant pro Domain, Reader mit `DDS_IGNORELOCAL_PARTICIPANT`, ein gespiegelter Writer pro Quell-Writer (QoS übernehmen), Weiterleitung per `dds_forwardcdr`, Spiegel löschen bei `unregister_wr` bzw. wenn die Publikation verschwindet | T1 Ende-zu-Ende, T3, T10 | M |
+| 1.4 Queue und Worker pro Kante | Begrenzte Queue, ein Worker-Thread (`ddsrt`), `drop-oldest`, `drop-newest`, `block` | T4 | M |
+| 1.5 Messungen | Zahl der Entities und Speicher bei der Spiegelung pro Writer (z. B. 10, 100, 1000 Quell-Writer), Durchsatz und Latenz auf einer Kante | Zahlen im Spike-Bericht | S |
+| 1.6 Spike-Bericht | `docs/design/spike-report.md`: Ergebnisse, Messungen, Entscheidungen, nötige Änderungen an der Architektur | Bericht liegt vor | S |
+
+### Gate G1
+
+Weiter zu Phase 2 nur, wenn:
+
+- T1 bis T4 grün sind, ebenso T10.
+- Entschieden ist:
+  - das Statusbit-Modell
+  - das Pufferverhalten
+  - ob die Spiegelung pro Writer trägt (sonst Rückfall auf einen Writer pro Quelldomain, Architektur 14)
+  - ob ein Sertype mit optionalen Key-Funktionen funktioniert
+  - wie der Keyhash beim Empfang und Senden fließt
+- Die Upstream-Themen mit dem Cyclone-Projekt angesprochen sind (Abschnitt 8).
+
+Fällt G1 negativ aus, wird zuerst die Architektur angepasst, bevor Phase 2 beginnt.
+
+## 5. Phase 2: MVP (Release 0.1)
+
+| AP | Inhalt | Abhängig von | Abnahme | Größe |
+|---|---|---|---|---|
+| 2.1 Konfiguration | XML-Parser aus `ddsrt` (`ddsrt_xmlp_*`, exportiert). Konfigurationsmodell, unbekannte Elemente als Komponenten, `${…}`-Expansion, Validierung (Flags, Bidirektional ohne `MODIFIES`, Security-Policy), XSD des Kerns | G1 | Unit-Tests für Parser und Validierung, T9 (Ladeteil) | M |
+| 2.2 Domains und Discovery | Domains aus der Konfiguration, Reader auf den Built-in Topics, Endpoint-Registry, Zuordnung zu Routen per Glob, Kanten aus `from`/`to`/`Mesh` | 2.1 | Unit-Tests, Integrationstest Fan-out/Fan-in/Mesh mit reinem Include/Exclude | M |
+| 2.3 Bridges | Reader-Gruppierung, Spiegel-Writer aus dem Spike, Quellzuordnung bei überlappenden Partitionen, Fan-in-Regel `instances="shared"` | 2.2 | T6, T3 mit drei Domains | M |
+| 2.4 Type Resolver | TypeInfo der Quelle aus der Discovery, `dds_find_topic` bzw. `dds_create_topic_descriptor` asynchron mit Timeout, Key-Funktionen an den Sertype, Kanten mit `NEEDS_TYPE` erst nach erfolgter Auflösung anlegen, Zustand „wartet auf Typ“ | 2.3 | T7 (mit einem Test-Filter-Plugin) | M |
+| 2.5 Plugin-ABI v1 und Pipeline-Host | `plugin.h` mit Registry, Loader nach dem PSMX-Muster (`<Plugin type library>`, Standardname `router_<type>`, Einstieg `<type>_create_router_plugin`, `ddsrt_dlopen`/`ddsrt_dlsym`, ABI-Prüfung, Größe der Ops-Strukturen), Transform-Ops, Accessoren für Endpoint und Sample, Copy-on-Write, `ref`/`unref`, `dds_router_expand`, Statistik-Zähler. Anschließend wird die **ABI v1 eingefroren** | 2.3, G1 | T8, Header als C++ | L |
+| 2.6 `std-transforms` | `TopicRename`, `Partition` (Map, Prefix, Postfix, Regex), `Qos` als eigene Plugin-Bibliothek, inklusive XSD-Fragment | 2.5 | Integrationstests je Komponente, Partition-Beispiel aus den Anforderungen | M |
+| 2.7 CLI | `cyclonedds-router -c <quelle>` (mehrfach möglich, Datei oder Inline-XML wie bei `CYCLONEDDS_URI`, aber ohne Umgebungsvariable), `--check` (nur validieren), Log-Level, sauberes Beenden bei SIGINT/SIGTERM, Exit-Codes | 2.1 | Smoke-Test in der CI | S |
+| 2.8 Beispiele und Doku | `examples/config/` (die Szenarien aus den Anforderungen), `examples/plugin_c/`, Sphinx-Gerüst, Benutzerhandbuch für Konfiguration und Plugin-API | 2.6, 2.7 | Beispiele laufen in der CI | M |
+| 2.9 Release 0.1 | Windows in der CI-Matrix, Installation und CPack, Versionierung, Changelog | alle | Pakete bauen auf allen drei Plattformen | S |
+
+Parallelisierbar nach 2.3: 2.4 und 2.5. Nach 2.5: 2.6 und 2.7.
+
+## 6. Phase 3: Release 0.2
+
+| AP | Inhalt | Abnahme | Größe |
+|---|---|---|---|
+| 3.1 Typen vom Nutzer | `<Types>` (IDL zur Laufzeit über libidl und Dynamic Types, Types-Plugins), `<TypeMap>`, typisierter Zugriff `sample_as`/`as_mut` mit Typprüfung | T5, Beispiel `types_plugin/` | L |
+| 3.2 Processor-Host | Inputs, Outputs, Timer, eigener Worker pro Instanz, `write_cdr`/`write_typed`/`dispose`/`unregister`. Erweitert die ABI über die Größe der Ops-Strukturen und bricht v1 nicht | Unit- und Integrationstests | M |
+| 3.3 `std-processors` | `Merge`, `Split` (Quelle, Partition, Topic, Key), `Latest`, dazu `RateLimit` in `std-transforms` | Integrationstests | M |
+| 3.4 Statische Routen | `<Topic>` legt Reader und Writer ohne Discovery an, der Typ kommt aus `<TypeMap>` | Integrationstest `TRANSIENT_LOCAL` | S |
+| 3.5 Hot-Reload | Diff zwischen alter und neuer Konfiguration, nur betroffene Routen neu aufbauen. Auslöser: SIGHUP und der Hook für das Admin-Plugin | Test: Route hinzufügen, ändern und entfernen ohne Unterbrechung der anderen | M |
+| 3.6 `admin`-Plugin, Statistik | Statistik-Topics aus den Zählern des Kerns, eigene IDL des Plugins | Integrationstest | S |
+
+## 7. Phase 4: Release 0.3
+
+| AP | Inhalt | Voraussetzung | Größe |
+|---|---|---|---|
+| 4.1 `std-field` | `Field`, `Aggregate`, `Join` | Feldzugriff in Cyclone (Upstream-Track) | L |
+| 4.2 `std-filter` | Ausdruckssprache des Plugins (Untermenge von DDS-SQL), Metadaten sofort, Felder mit Feldzugriff | Metadaten-Teil jederzeit, Felder wie 4.1 | M |
+| 4.3 Remote-Administration | Request/Reply im `admin`-Plugin: Reload, Routen an/aus, Status | 3.5, 3.6 | M |
+| 4.4 `<IgnoreRouters/>` | Markierung in `USER_DATA`, Filter in der Discovery | – | S |
+
+Später: `on-demand`, weitere Backends (Record/Replay).
+
+## 8. Upstream-Track mit Cyclone (parallel)
+
+Läuft ab Phase 1 neben der Implementierung her. Jeder Beitrag hat im Router eine Übergangslösung, damit nichts blockiert ist. Einzige Ausnahme ist Phase 4.1.
+
+| Beitrag | Start | Übergang im Router |
+|---|---|---|
+| Reader, der jede Operation liefert, bzw. stabile RHC-Schnittstelle | nach dem Spike, mit dem Spike-Code als Beleg | eigener RHC aus AP 1.1 |
+| Keyhash an einen eigenen Sertype durchreichen | sobald der Spike den Bedarf bestätigt | Einschränkungen nach Architektur 5.3 |
+| Topic-Deskriptor aus IDL zur Laufzeit als Bibliotheksfunktion | mit AP 3.1 | Adapter im Type Resolver |
+| Generischer Feldzugriff in C | früh anstoßen, weil Phase 4.1 darauf wartet | keiner, Plugins arbeiten solange typisiert |
+
+## 9. Querschnittsthemen
+
+- **Eclipse-Prozess:** Jeder Commit mit `Signed-off-by` (`git commit -s`), ECA muss unterschrieben sein. Kleine PRs pro Arbeitspaket, Designentscheidungen stehen in der PR-Beschreibung, damit das Review sie gezielt korrigieren kann.
+- **Code-Stil und Struktur** wie in `cyclonedds`: `dds_return_t` und `DDS_RETCODE_*`, `ddsrt_` für alles Plattformabhängige, Plugin-Laden und Konfiguration nach Cyclones eigenem Muster, `dds_router_`-Präfix für die öffentliche API, `dds__router_`-Präfix intern, Export-Makros über `GenerateExportHeader`.
+- **Tests:** CUnit über ctest, Integrationstests mit dem Harness aus AP 0.3, Sanitizer-Läufe in der CI, Coverage-Bericht ab Phase 2.
+- **ABI-Stabilität:** Ab dem Einfrieren in AP 2.5 prüft ein CI-Job die ABI gegen den letzten Release (z. B. mit `abi-compliance-checker`).
+- **Logging** über Cyclones Log-Kategorien, keine eigene Logging-Infrastruktur.
+- **Sicherheit:** Plugins laufen im Prozess, das wird dokumentiert. Plugin-Pfade sind nur aus der Konfiguration ladbar.
+
+## 10. Risiken
+
+| Risiko | Auswirkung | Gegenmaßnahme |
+|---|---|---|
+| RHC-Schnittstelle ist halb-intern und ändert sich zwischen Cyclone-Versionen | Router bricht bei Cyclone-Updates | Cyclone-Version fest pinnen, Upstream-Beitrag, dünne Kapselung in `reader_cache.c` |
+| Opaque-Sertype braucht `ddsi`-Header, die nur teilweise öffentlich sind | Build gegen installiertes Cyclone schwierig | Im Spike gegen ein installiertes 11.1.0 bauen, nicht gegen den Build-Baum |
+| Spiegelung pro Writer erzeugt zu viele Entities | Speicher und Discovery-Last in großen Systemen | Messung in AP 1.5, Rückfall nach Architektur 14 |
+| Keyhash kommt nicht bis zum Sertype | Instanzen ohne Typ nicht unterscheidbar | Einschränkung dokumentieren, Upstream-Beitrag |
+| `ddsrt_dlopen` und `ddsrt_expand_vars` sind im Header, aber nicht exportiert | Plugin-Loader und `${…}`-Expansion können sie nicht nutzen | Export upstream vorschlagen, bis dahin kleine Eigenimplementierung im Router |
+| Feldzugriff in Cyclone kommt spät oder gar nicht | Phase 4.1 verzögert sich | Plugins können solange typisiert arbeiten. Notfalls Feldzugriff als eigene Bibliothek außerhalb des Kerns |
+| ABI wird zu früh eingefroren | spätere Brüche | Einfrieren erst nach G1 und AP 2.5, Erweiterung nur über die Größe der Ops-Strukturen |
+
+## 11. Erste konkrete Schritte
+
+1. AP 0.1: Gerüst anlegen, Cyclone 11.1.0 lokal bauen und installieren.
+2. AP 0.2: CI mit gecachtem Cyclone.
+3. AP 0.3: Test-Harness mit den Testtypen für T1 bis T4.
+4. AP 1.1 und 1.2 parallel beginnen. Beide sind Voraussetzung für 1.3.

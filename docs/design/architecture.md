@@ -1,0 +1,570 @@
+# Cyclone DDS Router – Architektur
+
+Status: Entwurf, Grundlage für die initiale Implementierung. Stand 2026-12-20, überarbeitet nach dem [Review](architecture-review.md) und auf ein Modell mit kleinem Kern umgebaut.
+
+## 1. Ziel
+
+Ein Router für Eclipse Cyclone DDS. Er leitet DDS-Daten zwischen Domains weiter (1:1, Fan-out, Fan-in, Mesh), schreibt dabei Topic, Partition und QoS um und verarbeitet Daten: Transformation, Aggregation, Split und Merge. Funktional soll er mit RTI Routing Service gleichziehen.
+
+Der Router selbst bleibt dabei klein. Er ist ein Host für Routen und Plugins. Alle Funktionen, auch die mitgelieferten, sind Plugins gegen eine C-API.
+
+## 2. Verbindliche Anforderungen
+
+1. **Das Executable wird nie neu kompiliert.** Nutzer laden `cyclonedds-router` herunter und betreiben es mit einer Konfigurationsdatei. Alles Typ- oder Logikspezifische kommt zur Laufzeit dazu: als Typdefinition in der Konfiguration oder als Plugin.
+2. **Ohne jede Typinformation muss funktionieren:**
+   - Weiterleiten aller Daten, inklusive dispose und unregister
+   - Topic-Rename
+   - Partition-Mapping (Prefix, Postfix, Ersetzen, Regex)
+   - QoS-Overrides auf der Zielseite
+   - Include- und Exclude-Filter auf Topic-, Typ- und Partitionsnamen
+   - Rate-Limit
+   - Merge sowie Split nach Quelle oder Partition
+
+   Das gilt auch für Teilnehmer ohne XTypes-TypeInformation oder mit abgeschalteter Type Discovery.
+3. **Typen kommen von der Quelle oder vom Nutzer.** Entweder aus der TypeInformation der Quelle (das TypeObject wird per TypeLookup angefragt) oder vom Nutzer bereitgestellt: als IDL-Datei zur Laufzeit oder als Types-Plugin. Sonst wird opaque weitergeleitet.
+4. **Plugins gegen eine reine C-API.** In welcher Sprache jemand ein Plugin schreibt (C, C++, Rust, …), entscheidet er selbst. Eine Plugin-Bibliothek kann beliebig viele Komponenten enthalten: Transforms, Processors und Typen.
+5. **n:m-Routing zwischen Domains**, z. B. 3 → 4,5 oder 4,5 → 9, sowie Mesh.
+6. **Funktionsumfang wie RTI Routing Service**, umgesetzt als mitgelieferte Plugins:
+   - Processors mit n Inputs und m Outputs (Aggregation, Split, Merge, Join, Typkonvertierung)
+   - Feldtransformationen per Konfiguration
+   - Statische Routen
+   - Monitoring und Remote-Administration
+   - Hot-Reload der Konfiguration
+7. **Kleiner Kern.** Der Router implementiert so wenig Speziallogik wie möglich (Abschnitt 3).
+8. **Passt ins Cyclone-Ökosystem:** CMake, `dds_`-Namensschema, XML-Konfiguration mit XSD, CUnit/ctest, Sphinx-Doku, Lizenz EPL-2.0 OR BSD-3-Clause.
+
+## 3. Grundprinzipien
+
+**Für den kleinen Kern:**
+
+1. **Was Cyclone kann, nutzt der Router, statt es nachzubauen.** Typauflösung, Loop-Schutz, Lebenszyklus von Instanzen, Konfiguration pro Domain, Serialisierung, Threads und Laden von Bibliotheken kommen aus Cyclone und `ddsrt`.
+2. **Was allgemein nützlich ist, gehört upstream in Cyclone,** nicht in den Router (Abschnitt 10).
+3. **Funktionen sind Plugins.** Der Kern kennt keine einzige Mapping-, Filter- oder Verarbeitungsregel, nur die Pipeline, die sie ausführt. Auch die mitgelieferten Komponenten sind eigene Bibliotheken gegen dieselbe ABI wie Nutzerplugins.
+4. **Ablehnen ist billig, Behandeln ist teuer.** Mehrdeutige Konfigurationen lehnt der Router ab, statt sie mit Speziallogik aufzulösen.
+
+**Für das Verhalten:**
+
+- **Serialisiert zuerst, typisiert bei Bedarf.** Daten werden serialisiert weitergeleitet. Deserialisiert wird nur, wenn ein Plugin es braucht, und dann einmal pro Sample.
+- **Jede Operation wird weitergegeben, nicht nur der Zustand.** Write, dispose, unregister und Kombinationen davon gehen in Reihenfolge und mit dem Quell-Zeitstempel weiter. Den bloß beobachtbaren Instanzzustand weiterzugeben reicht nicht.
+- **Typwissen ist nie Voraussetzung fürs Weiterleiten.** Kanten ohne typabhängige Komponenten laufen immer. Kanten mit Komponenten, die einen Typ brauchen, werden erst angelegt, wenn der Typ bekannt ist. Ungefiltert läuft also nichts durch.
+- **Bibliothek plus dünne CLI.** `libcyclonedds-router` ist einbettbar, `cyclonedds-router` ist das Executable.
+
+## 4. Kern, Plugins und Cyclone
+
+```
+ ┌──────────────────────────── cyclonedds-router (Kern) ────────────────────────────┐
+ │  Config ─▶ Domains ─▶ Discovery ─▶ Bridges ─▶ Reader-Cache ─▶ Kanten-Queues      │
+ │                                     │                          │                  │
+ │                               Type Resolver              Pipeline-Host ◀── Plugin-Loader
+ │                                                          (Transforms, Processors) │
+ │  Statistik-Zähler · Hot-Reload                                                    │
+ └───────────────────────────────────────────────────────────────────────────────────┘
+        ▲ mitgelieferte Plugins                 ▲ Nutzer-Plugins
+        │ std-transforms, std-processors,       │ eigene Transforms, Processors, Typen
+        │ std-field, std-filter, admin
+ ┌──────┴───────────────────────────── Cyclone DDS ─────────────────────────────────┐
+ │  Domains, Discovery, TypeLookup, Dynamic Types, Sertype/RHC-Schnittstellen,       │
+ │  ignorelocal, Writer-Lebenszyklus, ddsrt                                          │
+ └───────────────────────────────────────────────────────────────────────────────────┘
+```
+
+### 4.1 Was im Kern ist
+
+| Modul | Aufgabe |
+|---|---|
+| Config | XML laden und validieren, Plugins und Komponenten auflösen, Hot-Reload als Vergleich alt gegen neu |
+| Domains | Eine Cyclone-Domain und ein Router-Participant pro konfigurierter Domain. Die Cyclone-Config wird unverändert eingebettet |
+| Discovery | Built-in Topics lesen, Endpoints den Routen zuordnen (Include/Exclude per Glob) |
+| Bridges | Reader pro Quellgruppe, ein gespiegelter Writer pro Quell-Writer und Kante (Abschnitt 6) |
+| Reader-Cache | Eigener Reader History Cache: FIFO aller Operationen mit Statusbits, Writer-GUID, Quell-Zeitstempel und Partitionen |
+| Opaque-Sertype | Ein einziger Sertype für alle Bridges. Ohne Typ reicht er Bytes durch, mit Typ liefert er zusätzlich die Key-Funktionen |
+| Type Resolver | Typ der Quelle über Cyclone auflösen, vom Nutzer bereitgestellte Typen zuordnen |
+| Pipeline-Host | Kanten-Queues mit Worker, Transforms der Reihe nach ausführen, Processors versorgen |
+| Plugin-Loader | Laden nach dem PSMX-Muster von Cyclone (eigene dünne Kapselung, solange Cyclone `ddsrt_dlopen` nicht exportiert), Registry, ABI-Prüfung |
+| Statistik-Zähler | Zähler pro Kante und Komponente. Ausgegeben werden sie vom Admin-Plugin |
+
+Alles andere ist kein Kern.
+
+### 4.2 Mitgelieferte Plugins
+
+Sie werden mit dem Executable ausgeliefert, sind aber eigene Bibliotheken.
+
+| Plugin | Komponenten | Typ nötig |
+|---|---|---|
+| `std-transforms` | `TopicRename`, `Partition` (Map, Prefix, Postfix, Regex), `Qos`, `RateLimit` | nein |
+| `std-processors` | `Merge`, `Split` (nach Quelle, Partition, Topic) | nein |
+| `std-processors` | `Latest`, `Split` nach Key | Keyhash oder Typ |
+| `std-field` | `Field` (setzen, kopieren, löschen), `Aggregate`, `Join` | ja |
+| `std-filter` | `Filter` mit Ausdrücken auf Metadaten und Feldern. Die Ausdruckssprache gehört dem Plugin, nicht dem Kern | für Felder ja |
+| `admin` | Statistik-Topics, Remote-Administration per DDS-Request/Reply | nein |
+
+`std-field` und der Feldteil von `std-filter` setzen den generischen Feldzugriff voraus, der upstream in Cyclone entstehen soll (Abschnitt 10).
+
+### 4.3 Was von Cyclone kommt
+
+| Bedarf | Cyclone-Mechanismus |
+|---|---|
+| Typ der Quelle beschaffen | `dds_find_topic(DDS_FIND_SCOPE_GLOBAL, …)` mit TypeLookup |
+| Typ zur Laufzeit aus IDL | libidl, `dds_dynamic_type`, `dds_create_topic_descriptor` |
+| Typisiert de- und serialisieren | Cyclones Stream-Code über den Topic-Deskriptor |
+| Loop-Schutz | `DDS_IGNORELOCAL_PARTICIPANT` |
+| Lebenszyklus, Liveliness, Ownership der Quell-Writer | gespiegelter Writer pro Quell-Writer. Wird er gelöscht, unregistert bzw. disposed Cyclone dessen Instanzen selbst (`WRITER_DATA_LIFECYCLE`) |
+| Konfiguration pro Domain | Cyclone-XML |
+| Threads, Locks, XML-Parser, Logging | `ddsrt` |
+
+## 5. Typbehandlung
+
+### 5.1 Woher Typen kommen
+
+1. **Von der Quelle:** Hat der Quell-Writer eine TypeInformation, löst Cyclone den Typ per TypeLookup auf.
+2. **Vom Nutzer:** explizit per `<TypeMap>`, mit einer IDL-Datei zur Laufzeit oder einem Types-Plugin als Quelle des Typs.
+3. **Sonst opaque.**
+
+Typen anderer Endpoints werden nicht übernommen, auch nicht bei gleichem Namen. Gleiche Namen belegen keine Kompatibilität, und die Verwaltung von Herkunft und Kandidaten wäre teure Speziallogik. Wer einen Typ für eine Quelle ohne TypeInformation will, ordnet ihn explizit zu.
+
+```xml
+<Types>
+  <Idl file="legacy/Pose.idl"/>
+  <Plugin type="fleet_types"/>
+</Types>
+<TypeMap topic="legacy/pose" type="legacy::Pose"/>
+```
+
+**Typprüfung:** Typisierter Zugriff in Plugins (`sample_as`) ist nur erlaubt, wenn der Deskriptor des Plugins zum TypeIdentifier der Quelle passt oder der Typ explizit per `<TypeMap>` zugeordnet ist.
+
+**Kein automatisches Hochstufen:** Der Typ wird beim Anlegen einer Bridge bestimmt. Spätere Bridges nutzen neu bekannte Typen von selbst. Bestehende Bridges werden nur beim Reload neu bewertet.
+
+### 5.2 Kanten mit Typbedarf
+
+Jede Komponente deklariert per Flag, ob sie einen Typ braucht (`NEEDS_TYPE`), ihn nutzt, wenn er da ist (`USES_TYPE`), oder ihn nicht braucht.
+
+- **Kanten mit einer `NEEDS_TYPE`-Komponente** werden erst angelegt, wenn der Typ aufgelöst ist. Solange fließen auf ihnen keine Daten. Das gilt als gezählter und geloggter Zustand „wartet auf Typ“. Damit kann zum Beispiel ein Filter nie ungefiltert durchlassen, ohne dass der Kern dafür eine Pause-Logik braucht.
+- **Alle anderen Kanten derselben Quelle** laufen davon unabhängig sofort.
+- **`USES_TYPE`-Komponenten** sehen `dds_router_sample_has_type() == false` und entscheiden selbst, z. B. eine optionale Anreicherung, die das Sample unverändert durchlässt.
+
+### 5.3 Opaque-Modus
+
+- Übernimmt den Typnamen aus der Discovery. Ohne TypeInformation matcht DDS über Topic- und Typname.
+- Reicht die Payload inklusive Encapsulation-Header (XCDR1/2, Endianness) durch und übernimmt die Data-Representation-QoS der Quelle.
+- Bei dispose und unregister werden die Bytes des serialisierten Keys und die Statusbits unverändert weitergereicht.
+- Ob ein Topic einen Key hat, erkennt der Router an der RTPS-EntityId des Writers: `0x02` heißt mit Key, `0x03` ohne Key.
+- Ein `PID_KEY_HASH` auf der Leitung wird, wenn vorhanden, als Instanz-Identität genutzt und weitergegeben.
+- Ist ein Typ bekannt, bekommt derselbe Sertype die Key-Funktionen des Typs (Keyhash berechnen, Key-Bytes extrahieren). Es gibt keinen zweiten, typisierten Datenpfad.
+
+| Fall | Verhalten |
+|---|---|
+| Topic ohne Key | Korrekt |
+| Topic mit Key, Keyhash vorhanden | Instanzen sind über den Keyhash unterscheidbar. Einschränkung: Ein Dispose oder Unregister, das nur per Keyhash signalisiert wird, kann bei langen Keys (MD5-Keyhash) nicht an Reader weitergegeben werden, die die serialisierten Key-Bytes brauchen. Das wird geloggt und gezählt |
+| Topic mit Key, kein Keyhash, kein Typ | Weiterleiten inklusive dispose/unregister ist korrekt, solange der Puffer reicht: Der Reader-Cache verdrängt nicht pro Instanz. Komponenten, die eine Instanzidentität brauchen (`per="instance"`, `Latest`, Split nach Key), werden für diese Kante abgelehnt |
+
+Die Einstufung „korrekt“ gilt erst, wenn die Abnahmetests aus Abschnitt 13 für den jeweiligen Fall grün sind.
+
+## 6. Routing-Modell
+
+### 6.1 Routen und Kanten
+
+- Domains sind Knoten, Routen sind Kanten. `from` und `to` sind Listen, `<Mesh>` steht für alle Paare in beide Richtungen.
+- Jede Route wird in einzelne Kanten (Quelle → Ziel) aufgelöst. Jede Kante hat ihre eigene Pipeline mit eigenen Komponenten-Instanzen.
+- **Automatische Routen** entstehen bei der Discovery (Include/Exclude). **Statische Routen** (`<Topic>`) legen Reader und Writer sofort an. Der Typ kommt dann aus `<TypeMap>`.
+- **Bidirektional bzw. Mesh** sind nur ohne verändernde Komponenten erlaubt, also nur mit Include/Exclude. Sonst braucht es zwei gerichtete Routen. Eine Prüfung auf Umkehrbarkeit gibt es nicht, und eine solche Route wird beim Laden abgelehnt.
+- **Variablen:** `${source.name}`, `${source.id}`, `${target.name}`, `${target.id}`, `${env:VAR}`. Der Kern stellt dafür nur die Hilfsfunktion `dds_router_expand()` bereit, die Plugins nutzen.
+
+### 6.2 Bridges: Reader und gespiegelte Writer
+
+- **Reader:** einer pro (Quelldomain, Topic, Typ, Partition-Set, QoS-Gruppe). Er wird von allen Kanten dieser Quelle gemeinsam genutzt (Fan-out). Serdata wird über einen Referenzzähler geteilt.
+- **Writer:** **einer pro Quell-Writer und Kante**, der den Quell-Writer spiegelt. Er übernimmt dessen QoS (danach wirken Overrides aus Plugins), auch Ownership-Strength und `WRITER_DATA_LIFECYCLE`. Verschwindet der Quell-Writer, wird der Spiegel gelöscht. Unregister bzw. Dispose der Instanzen erledigt dann Cyclone. Das kostet mehr Entities, erspart aber jede eigene Logik für Lebenszyklus, Liveliness und Ownership.
+- **Quellzuordnung:** Jedes Sample trägt die Writer-GUID seiner Quelle und geht an genau deren Spiegel. Matchen mehrere Router-Reader dieselbe Publikation (überlappende Partitionen, Wildcards), nimmt der Reader-Cache nur die Kopie über den zugewiesenen Reader an.
+- **Fan-in:** Würden Spiegel aus verschiedenen Quelldomains im selben Ziel-Topic und derselben Ziel-Partition landen, teilen sie sich die DDS-Instanzen: Eine Instanz hängt an Topic und Key, nicht am Writer. Das ist nur erlaubt, wenn die Route `instances="shared"` setzt. Ohne diese Angabe verweigert der Kern die zweite Bridge mit einer Fehlermeldung. Trennen lassen sich die Quellen über die Konfiguration, z. B. mit `${source.name}` in Topic oder Partition. Eine Key-Umschreibung gibt es nicht.
+- **Loop-Schutz:** Alle Router-Endpoints einer Domain gehören zum selben Participant, und alle Router-Reader nutzen `DDS_IGNORELOCAL_PARTICIPANT`. Damit matchen sie die eigenen Writer nicht. Zusätzlich verwirft der Reader-Cache jedes Sample, dessen Writer-GUID zu einem eigenen Writer gehört. Das kostet nur einen Lookup.
+- **Zeitstempel:** Der Quell-Zeitstempel bleibt erhalten, damit `DESTINATION_ORDER BY_SOURCE` am Ziel funktioniert.
+
+### 6.3 Kanten-Queues und Threading
+
+- **Jede Kante hat eine begrenzte Queue und einen Worker.** Eine langsame Zieldomain blockiert damit nie andere Kanten. Strategie bei Überlauf: `drop-oldest` (Standard), `drop-newest` oder `block`. `block` ist nur erlaubt, wenn die Quelle eine einzige Kante hat. Drops werden gezählt.
+- **Komponenten-Instanzen gehören zu genau einer Kante** und werden nur von deren Worker aufgerufen. Plugins brauchen deshalb keine eigene Synchronisierung, und es gibt kein Sessions- oder Thread-Pool-Konzept.
+- **Processors** haben einen eigenen Worker pro Instanz. Ihre Callbacks laufen nie gleichzeitig.
+- **Discovery und `on_endpoint`** laufen auf einem eigenen Thread.
+
+### 6.4 Processors (n Inputs → m Outputs)
+
+Der Kern stellt für Processors nur das Gerüst bereit: Inputs, Outputs, Timer und Callbacks. Die eigentliche Logik steckt in Plugins.
+
+- **Inputs** wählen Topics per Pattern aus einer oder mehreren Domains aus.
+- **Outputs** sind deklariert: Domain, Topic, Partition, QoS und Typ. Der Typ ist „wie Input“ (opaque möglich) oder ein Typ aus `<Types>`. Neue Typen werden mit TypeInformation registriert.
+- **Ereignisse:** Daten auf einem Input, Input aktiv oder inaktiv, Timer.
+
+```xml
+<Processors>
+  <Merge name="all_status">
+    <Input domains="d4,d5" topic="status"/>
+    <Output domain="d9" topic="fleet/status_raw"/>
+  </Merge>
+
+  <Split name="cmd_by_partition">
+    <Input domains="d3" topic="cmd"/>
+    <Output domain="d4" topic="cmd" partition="robot4"/>
+    <Output domain="d5" topic="cmd" partition="robot5"/>
+  </Split>
+
+  <Processor name="fleet_summary" component="fleet.summary">
+    <Input name="status" domains="d4,d5" topic="status"/>
+    <Output name="summary" domain="d9" topic="fleet/summary" type="fleet::Summary"/>
+    <Param name="period_ms">1000</Param>
+  </Processor>
+</Processors>
+```
+
+## 7. Konfiguration
+
+### 7.1 Der Kern kennt keine Komponenten-Elemente
+
+Innerhalb von `<Route>` und `<Processors>` steht jedes unbekannte Element für eine Komponente aus der Registry: Der Elementname ist der Komponentenname, Attribute und Kind-Elemente sind ihre Parameter. `<TopicRename …/>` ist also nicht im Kern definiert, sondern eine Komponente aus `std-transforms`. Nutzer-Komponenten werden über `<Transform component="plugin.name">` oder `<Processor component="plugin.name">` angesprochen.
+
+Plugins können ein XSD-Fragment für ihre Elemente mitliefern. Damit lässt sich die Gesamtkonfiguration validieren, ohne dass die XSD des Kerns sie kennt.
+
+### 7.2 Gesamtbeispiel
+
+```xml
+<CycloneDDSRouter xmlns="https://cdds.io/router/config">
+  <Domains>
+    <Domain name="d3" id="3">
+      <CycloneDDS><Domain><General><Interfaces>
+        <NetworkInterface name="eth0"/>
+      </Interfaces></General></Domain></CycloneDDS>
+    </Domain>
+    <Domain name="d4" id="4"/>
+    <Domain name="d5" id="5"/>
+    <Domain name="d9" id="9" config="file://cloud.xml"/>
+  </Domains>
+
+  <Plugins>
+    <Plugin type="std_transforms"/>                  <!-- lädt router_std_transforms -->
+    <Plugin type="std_processors"/>
+    <Plugin type="admin"/>
+    <Plugin type="fleet" library="/opt/fleet/libfleet_router_plugin.so">
+      <Param name="unit">metric</Param>
+    </Plugin>
+  </Plugins>
+
+  <Types>
+    <Idl file="types/legacy.idl"/>
+  </Types>
+  <TypeMap topic="legacy/pose" type="legacy::Pose"/>
+
+  <Routes>
+    <Route name="fanout" from="d3" to="d4,d5" queue="256" overflow="drop-oldest">
+      <Include topic="rt/sensor/*"/>
+      <Exclude topic="rt/sensor/debug*"/>
+      <Qos><History kind="keep_last" depth="1"/></Qos>
+    </Route>
+
+    <Route name="fanin" from="d4,d5" to="d9">
+      <Include topic="rt/*"/>
+      <TopicRename match="^rt/(.*)$" replace="${source.name}/rt/\1"/>
+      <Partition>
+        <Map from="" to="default"/>
+        <Prefix>${source.name}/</Prefix>
+      </Partition>
+      <Qos><Reliability kind="best_effort"/></Qos>
+      <RateLimit hz="10"/>
+      <Transform component="fleet.unit_conv"/>
+    </Route>
+
+    <Route name="config" from="d9" to="d4,d5">
+      <Topic name="fleet/config" type="fleet::Config"/>   <!-- statische Route -->
+      <Qos><Durability kind="transient_local"/></Qos>
+    </Route>
+
+    <Mesh name="sites" domains="d4,d5,d9">
+      <Include topic="status/*"/>
+    </Mesh>
+  </Routes>
+
+  <Admin domain="d9" topic-prefix="router/${env:HOSTNAME}" statistics-period="5s"/>
+</CycloneDDSRouter>
+```
+
+- Die Reihenfolge der Komponenten in einer Route entspricht der Reihenfolge in der Pipeline.
+- **Laden wie bei Cyclone, aber per Parameter:** Die Konfiguration kommt nur über die Kommandozeile, `cyclonedds-router -c <quelle>`, keine Umgebungsvariable. `-c` darf mehrfach angegeben werden und nimmt wie `CYCLONEDDS_URI` Dateien (`file://…` oder Pfad) oder Inline-XML an. Mehrere Quellen werden in der angegebenen Reihenfolge zusammengeführt, `${VAR}` wird wie bei Cyclone expandiert.
+- Die Cyclone-Konfiguration einer Domain wird unverändert übernommen (inline als `<CycloneDDS>` oder per `config="…"`), es gibt keine eigene Syntax für Netzwerk- oder Discovery-Einstellungen.
+- Die XSD des Kerns liegt unter `etc/cyclonedds-router.xsd`.
+- `<Admin>` ist die Konfiguration des `admin`-Plugins.
+
+## 8. Plugin-API
+
+### 8.1 Einstieg und Registry (`dds/router/plugin.h`)
+
+```c
+#define DDS_ROUTER_ABI_VERSION 1
+
+/* Einstiegsfunktion, Name abgeleitet aus <Plugin type="fleet">: */
+DDS_EXPORT dds_return_t fleet_create_router_plugin(dds_router_registry_t *reg,
+                                                   uint32_t router_abi_version,
+                                                   const dds_router_params_t *plugin_params);
+
+/* in der Implementierung: */
+dds_router_register_transform(reg, "unit_conv", &unit_conv_ops, sizeof unit_conv_ops);
+dds_router_register_processor(reg, "summary",   &summary_ops,   sizeof summary_ops);
+dds_router_register_type     (reg, &fleet_Summary_desc);   /* idlc-Deskriptor */
+```
+
+- **Laden wie PSMX in Cyclone:** `<Plugin type="x" library="…"/>`. Ohne `library` wird `router_x` geladen (wie `psmx_<type>` bei Cyclone), die Einstiegsfunktion heißt `x_create_router_plugin` (wie `<type>_create_psmx`). `type` muss ein gültiger C-Bezeichner sein.
+- Jede Ops-Struktur wird mit ihrer Größe übergeben. So lässt sich die ABI später erweitern, ohne alte Plugins zu brechen.
+- Ein reines Types-Plugin ruft nur `dds_router_register_type` auf.
+- Die ABI v1 wird erst nach dem Datenpfad-Spike festgeschrieben (Abschnitt 12), weil Sample-Modell und Statusbits von dessen Ergebnis abhängen.
+
+### 8.2 Transform-Komponente
+
+```c
+typedef enum { DDS_ROUTER_PASS, DDS_ROUTER_MODIFIED, DDS_ROUTER_DROP } dds_router_verdict_t;
+
+#define DDS_ROUTER_NEEDS_TYPE      (1u << 0)  /* Kante erst anlegen, wenn der Typ bekannt ist */
+#define DDS_ROUTER_USES_TYPE       (1u << 1)  /* nutzt den Typ, wenn vorhanden */
+#define DDS_ROUTER_NEEDS_INSTANCE  (1u << 2)  /* braucht Instanzidentität (Key, Keyhash oder Typ) */
+#define DDS_ROUTER_MODIFIES        (1u << 3)  /* verändert Daten oder Endpoints, nicht in bidirektionalen Routen */
+
+typedef struct dds_router_transform_ops {
+  uint32_t flags;
+  dds_return_t (*create)(const dds_router_params_t *params, void **state);
+  void         (*destroy)(void *state);
+  dds_router_verdict_t (*on_endpoint)(void *state, dds_router_endpoint_t *ep); /* Control Plane */
+  dds_router_verdict_t (*on_sample)(void *state, dds_router_sample_t *s);      /* Data Plane, optional */
+} dds_router_transform_ops_t;
+```
+
+Aus diesen Flags leitet der Kern alles ab, was er beim Laden und beim Anlegen von Kanten prüft. Wissen über einzelne Komponenten braucht er nicht.
+
+### 8.3 Processor-Komponente
+
+```c
+typedef struct dds_router_processor_ops {
+  uint32_t flags;
+  dds_return_t (*create)(const dds_router_params_t *params, dds_router_processor_t *proc, void **state);
+  void (*destroy)(void *state);
+  void (*on_input_enabled) (void *state, dds_router_input_t *in);
+  void (*on_input_disabled)(void *state, dds_router_input_t *in);
+  void (*on_data)  (void *state, dds_router_input_t *in, dds_router_sample_t *s);
+  void (*on_timer) (void *state, uint32_t timer_id);
+} dds_router_processor_ops_t;
+
+dds_router_input_t  *dds_router_processor_input (dds_router_processor_t *, const char *name);
+dds_router_output_t *dds_router_processor_output(dds_router_processor_t *, const char *name);
+dds_return_t dds_router_output_write_cdr  (dds_router_output_t *, const dds_router_sample_t *s);
+dds_return_t dds_router_output_write_typed(dds_router_output_t *, const void *data);
+dds_return_t dds_router_output_dispose    (dds_router_output_t *, const void *key_data);
+dds_return_t dds_router_output_unregister (dds_router_output_t *, const void *key_data);
+dds_return_t dds_router_timer_start(dds_router_processor_t *, uint32_t id, dds_duration_t period, bool periodic);
+```
+
+Eine Lesefunktion für Caches (z. B. für Joins) gibt es im Kern nicht. Ein Processor hält sich die Samples, die er braucht, selbst mit `ref`.
+
+### 8.4 Gemeinsame Accessoren
+
+```c
+/* Kontext */
+const char  *dds_router_endpoint_source_domain(const dds_router_endpoint_t *);
+const char  *dds_router_endpoint_target_domain(const dds_router_endpoint_t *);
+const char  *dds_router_sample_source_domain(const dds_router_sample_t *);
+dds_return_t dds_router_expand(const dds_router_endpoint_t *, const char *in, char **out); /* ${…}-Variablen */
+
+/* Endpoint */
+const char  *dds_router_endpoint_get_topic(const dds_router_endpoint_t *);
+dds_return_t dds_router_endpoint_set_topic(dds_router_endpoint_t *, const char *);
+dds_return_t dds_router_endpoint_get_partitions(const dds_router_endpoint_t *, uint32_t *n, char ***ps);
+dds_return_t dds_router_endpoint_set_partitions(dds_router_endpoint_t *, uint32_t n, const char **ps);
+dds_qos_t   *dds_router_endpoint_qos(dds_router_endpoint_t *);
+
+/* Sample: Status und Quelle */
+uint32_t     dds_router_sample_status(const dds_router_sample_t *);   /* Bits: DATA | DISPOSE | UNREGISTER, kombinierbar */
+dds_time_t   dds_router_sample_source_timestamp(const dds_router_sample_t *);
+dds_return_t dds_router_sample_writer_guid(const dds_router_sample_t *, dds_guid_t *guid);
+dds_return_t dds_router_sample_source_partitions(const dds_router_sample_t *, uint32_t *n, const char *const **ps);
+dds_return_t dds_router_sample_instance_id(const dds_router_sample_t *, dds_router_instance_id_t *id);
+             /* DDS_RETCODE_UNSUPPORTED, wenn weder Key noch Keyhash noch Typ bekannt sind */
+
+/* Sample: Typ und Inhalt */
+bool         dds_router_sample_has_type(const dds_router_sample_t *);
+const char  *dds_router_sample_type_name(const dds_router_sample_t *);
+dds_return_t dds_router_sample_get_cdr(const dds_router_sample_t *, const void **buf, size_t *sz);
+dds_return_t dds_router_sample_set_cdr(dds_router_sample_t *, const void *buf, size_t sz);
+dds_return_t dds_router_sample_as    (const dds_router_sample_t *, const dds_topic_descriptor_t *, const void **typed);
+dds_return_t dds_router_sample_as_mut(dds_router_sample_t *, const dds_topic_descriptor_t *, void **typed);
+dds_return_t dds_router_sample_commit(dds_router_sample_t *);
+
+/* Sample: Lebensdauer */
+dds_router_sample_t *dds_router_sample_ref  (dds_router_sample_t *);
+void                 dds_router_sample_unref(dds_router_sample_t *);
+```
+
+- **Statusbits statt einer exklusiven Sample-Art:** Kombinierte Operationen wie Write-Dispose bleiben erhalten.
+- **Geteilte Daten nur lesend:** `sample_as` liefert einen `const`-Zeiger auf die einmal dekodierten Daten. `sample_as_mut` legt beim ersten schreibenden Zugriff eine private Kopie für diese Kante an. `commit` serialisiert sie zurück. De- und Serialisieren übernimmt Cyclones Stream-Code.
+- **Konsistenz:** `set_cdr` macht bereits dekodierte Daten dieser Kante ungültig. Ein `set_cdr` nach `as_mut` ohne `commit` verwirft die Änderungen an der Kopie.
+- **Lebensdauer:** Ohne `ref` ist ein Sample nur während des Callbacks gültig. Mit `ref` gehaltene Samples gibt die Komponente mit `unref` frei, spätestens in `destroy`.
+- **Typprüfung:** siehe 5.1.
+- **Feldzugriff** über Feldpfade bietet der Kern nicht an. Den soll Cyclone bereitstellen (Abschnitt 10), Plugins nutzen ihn dann direkt.
+
+### 8.5 Nutzung aus anderen Sprachen
+
+Es gibt nur die C-API, einen offiziellen C++-Wrapper liefern wir nicht. Die API ist so gebaut, dass man sie problemlos aus C++ (oder jeder Sprache mit C-FFI) benutzen kann:
+
+- Alle Header haben `extern "C"`-Guards und kompilieren als C und als C++.
+- Die Schnittstelle besteht nur aus C-Typen, undurchsichtigen Handles und Funktionszeigern.
+- Wer in C++ schreibt, muss Exceptions selbst abfangen, bevor sie die ABI-Grenze erreichen.
+- Ein CI-Test kompiliert die öffentlichen Header zusätzlich als C++.
+
+### 8.6 Plugins bauen
+
+```cmake
+find_package(CycloneDDS-Router REQUIRED)
+idlc_generate(TARGET fleet_types FILES Fleet.idl)
+cyclonedds_router_add_plugin(fleet SOURCES fleet.c LINK fleet_types)  # baut router_fleet
+```
+
+Der Helfer setzt den Bibliotheksnamen `router_<type>` und prüft, dass `<type>_create_router_plugin` exportiert wird. Mit `<Plugin type="fleet"/>` ist das Plugin dann ohne Pfadangabe ladbar.
+
+## 9. Betrieb
+
+- **Statistik:** Der Kern zählt pro Kante und Komponente Durchsatz, Drops, Opaque-Anteil, Kanten im Zustand „wartet auf Typ“ und abgelehnte Bridges. Ausgegeben wird das über das `admin`-Plugin.
+- **Remote-Administration:** im `admin`-Plugin. Der Kern bietet dafür nur Hooks: Reload auslösen, Routen aktivieren oder deaktivieren, Status lesen.
+- **Hot-Reload:** im Kern. Die neue Konfiguration wird mit der laufenden verglichen, nur betroffene Routen werden neu aufgebaut.
+- **DDS Security:** Jede Domain kann ihre eigene Security-Konfiguration haben. Eine Route von einer gesicherten in eine ungesicherte Domain wird abgelehnt, wenn sie nicht `allow-insecure-target="true"` setzt.
+- **Mehrere Router-Prozesse:** Router-Participants tragen eine Markierung in `USER_DATA`. Mit `<IgnoreRouters/>` ignoriert ein Router die Endpoints anderer Router. Hop-Anzahl und Zyklusprüfung sind vorerst nicht vorgesehen.
+
+## 10. Beiträge zu Cyclone
+
+Was allgemein nützlich ist, soll in Cyclone entstehen und nicht im Router. Bis ein Beitrag verfügbar ist, gibt es im Router höchstens eine dünne Übergangslösung.
+
+| Beitrag | Nutzen über den Router hinaus | Übergang im Router |
+|---|---|---|
+| **Reader, der jede Operation liefert** (Option oder stabile öffentliche RHC-Schnittstelle) | Recorder, Bridges, Logging-Werkzeuge | Eigener RHC über `dds_create_reader_rhc`, möglichst dünn |
+| **Empfangenen Keyhash an einen eigenen Sertype durchreichen** | alle eigenen Sertypes (z. B. Bindings für andere Sprachen) | Opaque ohne Keyhash (Einschränkungen nach 5.3) |
+| **Generischer Feldzugriff bzw. DynamicData in C** über das TypeObject | Werkzeuge, Bindings, Content-Filter | Keiner. `std-field` und Feldfilter warten darauf, Plugins können solange typisiert über `sample_as` arbeiten |
+| **Topic-Deskriptor aus IDL zur Laufzeit** als Bibliotheksfunktion (libidl + Dynamic Types) | Werkzeuge, Bindings für Skriptsprachen | Kleiner Adapter im Type Resolver |
+
+## 11. Repository-Struktur
+
+```
+cyclonedds-router/
+├── CMakeLists.txt
+├── package.xml
+├── LICENSE / NOTICE.md / CONTRIBUTING.md
+├── cmake/                      # CycloneDDS-RouterConfig.cmake, cyclonedds_router_add_plugin()
+├── src/
+│   ├── core/                   # libcyclonedds-router
+│   │   ├── include/dds/router/{router.h,plugin.h,export.h}
+│   │   └── src/{config,domain,discovery,bridge,reader_cache,opaque_sertype,
+│   │            type_resolver,pipeline,processor_host,plugin_loader,stats}.c
+│   ├── plugins/
+│   │   ├── std_transforms/
+│   │   ├── std_processors/
+│   │   ├── std_field/          # sobald der Feldzugriff in Cyclone verfügbar ist
+│   │   ├── std_filter/
+│   │   └── admin/
+│   └── tool/                   # cyclonedds-router (main.c)
+├── etc/cyclonedds-router.xsd   # nur Kern-Elemente, Plugins liefern Fragmente
+├── examples/{config/, plugin_c/, types_plugin/}
+├── tests/                      # CUnit + ctest, Integrationstests mit mehreren Domains
+└── docs/                       # Sphinx
+```
+
+## 12. Roadmap
+
+**Schritt 0: Datenpfad-Spike** (vor allem anderen)
+- Inhalt:
+  - Reader-Cache über `dds_create_reader_rhc`
+  - Opaque-Sertype (mit und ohne Key-Funktionen eines Typs)
+  - ein Participant pro Domain mit `ignorelocal`
+  - gespiegelter Writer pro Quell-Writer, Weiterleitung über `dds_forwardcdr`
+  - Queue und Worker pro Kante
+- Abnahme: Die Tests T1 bis T4 aus Abschnitt 13 müssen grün sein.
+- Ergebnis: Statusbits, Sample-Modell und Pufferverhalten sind festgelegt, und die Zahl der Entities bei der Spiegelung pro Writer ist gemessen. Erst danach werden Sample-API und ABI festgeschrieben.
+- Parallel: Die Beiträge aus Abschnitt 10 mit dem Cyclone-Projekt abstimmen.
+
+**MVP**
+1. CMake-Gerüst, Core-Library, CLI, Laden und Validieren der XML-Konfiguration (Komponenten-Flags, Bidirektional nur ohne `MODIFIES`, Security-Policy)
+2. Domains, Discovery, Bridges mit Loop-Schutz und Quellzuordnung
+3. Datenpfad aus dem Spike, Fan-in-Regel (`instances="shared"`)
+4. Typauflösung über TypeInfo und TypeLookup, Opaque als Rückfall, Kanten mit `NEEDS_TYPE`
+5. n:m-Routen (Fan-out, Fan-in, Mesh), Include/Exclude
+6. Plugin-ABI v1, Loader, `std-transforms` (`TopicRename`, `Partition`, `Qos`), Beispiel-Plugin in C
+
+**Phase 2**
+- Typen vom Nutzer: `<TypeMap>`, IDL zur Laufzeit, Types-Plugins, typisierter Zugriff mit Typprüfung
+- Processor-Host, `std-processors` (`Merge`, `Split`, `Latest`), `RateLimit`
+- Statische Routen
+- Hot-Reload, `admin`-Plugin mit Statistik
+
+**Phase 3**
+- `std-field`, `std-filter` mit Feldern (sobald der Feldzugriff in Cyclone verfügbar ist), `Aggregate`, `Join`
+- Remote-Administration
+- `<IgnoreRouters/>`
+
+**Später**
+- Bedarfsgesteuertes Anlegen von Writern (`on-demand`)
+- Weitere Backends (z. B. Datei für Record/Replay)
+
+## 13. Abnahmetests
+
+Die Tests stammen überwiegend aus dem [Review](architecture-review.md) und laufen als Integrationstests mit mehreren Domains in der CI. T1 bis T4 sind die Abnahme für den Datenpfad-Spike.
+
+| Test | Szenario | Erwartung |
+|---|---|---|
+| T1 Lifecycle | Router-Worker pausieren. Dann bei zuverlässiger Übertragung write → dispose → write für denselben Key, außerdem Write-Dispose und Unregister einspeisen | Am Eingang und vor dem Schreiben stimmen Key, Statusbits, Reihenfolge und Quell-Zeitstempel überein. Ein Ziel-Reader sieht den korrekten Endzustand, `BY_SOURCE` funktioniert |
+| T2 Instanzen | `KEEP_LAST(1)`: A1, B1, A2, Dispose(B), mit und ohne Inline-Keyhash. Zusätzlich ein Dispose nur per Hash mit langem Key | Am Eingang wird keine Instanz verdrängt. Live-Reader und spät beitretender Reader werden getrennt ausgewertet. Die Einschränkung beim MD5-Keyhash wird gezählt. Bei vollem Puffer ist das konfigurierte Verhalten messbar |
+| T3 Rückkopplung | In A und B je ein externer Writer, beide gematcht. Genau ein Sample in A senden. Danach mit drei Domains im Mesh wiederholen | Das Sample kommt in B genau einmal an, in A gibt es keine Kopie. Die Schreibzähler bleiben danach ohne neue Eingaben stehen |
+| T4 Backpressure | Fan-out auf zwei Kanten, eine Zieldomain wird künstlich gebremst | Die schnelle Kante wird nicht verzögert. Die langsame verwirft nach ihrer Strategie und zählt die Drops |
+| T5 Typprüfung | Quelle ohne TypeInformation, in einer anderen Domain ein gleichnamiger, inkompatibler Typ | Ohne `<TypeMap>` gibt es keinen typisierten Zugriff. Mit `<TypeMap>` gilt der zugeordnete Typ |
+| T6 Quellzuordnung und Fan-in | Überlappende Partitionen und Wildcards. Fan-in aus zwei Quellen ins selbe Topic und dieselbe Partition, mit und ohne `instances="shared"` | Pro Kante kommt nur eine Kopie an. Ohne `shared` wird die zweite Bridge mit Fehlermeldung verweigert |
+| T7 Kante mit Typbedarf | TypeLookup verzögern. Ein ausgeschlossenes Sample geht an eine Kante mit `NEEDS_TYPE`-Filter und an eine reine Opaque-Kante | Nur die Opaque-Kante gibt es aus. Die Filter-Kante entsteht nach der Typauflösung, und der Filter greift |
+| T8 Geteilte Samples | Im Fan-out ändert eine Kante das Sample per `as_mut`. Ein Processor hält Samples mit `ref` und wird abgeschaltet | Die andere Kante ist byteweise gleich dem Original. AddressSanitizer meldet keine Fehler |
+| T9 Konfigurationsregeln | Bidirektionale Route mit einer `MODIFIES`-Komponente, `NEEDS_INSTANCE`-Komponente auf einem Topic ohne Key, Route in eine ungesicherte Domain | Alle drei werden beim Laden bzw. beim Anlegen der Bridge mit Routenname und Grund abgelehnt |
+| T10 Quell-Writer | Ein Quell-Writer mit registrierten Instanzen verschwindet bzw. verliert seine Liveliness | Der Spiegel wird gelöscht, die Instanzen am Ziel werden gemäß `WRITER_DATA_LIFECYCLE` der Quelle unregistert bzw. disposed |
+
+## 14. Offene Punkte
+
+| Punkt | Stand |
+|---|---|
+| XML oder YAML | Empfehlung XML (Ökosystem, Cyclone-Config lässt sich einbetten) |
+| Mindestversion Cyclone | Aktuelle Release-Linie (TypeInfo, TypeLookup, Dynamic Types, `dds_forwardcdr`) |
+| Name des Executables | `cyclonedds-router`, um Verwechslung mit eProsimas `ddsrouter` zu vermeiden |
+| Gleiche Domain-ID in zwei Netzen | Cyclone erlaubt jede Domain-ID pro Prozess nur einmal. Lösung oder dokumentierte Einschränkung? |
+| Entities bei der Spiegelung pro Writer | Ein Writer pro Quell-Writer und Kante kann bei großen Systemen viele Entities erzeugen. Im Spike messen. Nur wenn das nicht trägt: ein Writer pro Quelldomain mit eigener Lebenszyklus-Logik |
+| Ein Sertype mit optionalen Key-Funktionen | Im Spike verifizieren, dass ein Sertype beides kann: ohne Typ durchreichen, mit Typ Keyhash und Key-Bytes liefern |
+| Keyhash beim Empfang und Senden | Laut Review stellt Cyclone im Fragment einen Keyhash-Offset bereit und fügt beim Senden den Hash abhängig von den Readern hinzu. Im Spike verifizieren, sonst Beitrag nach Abschnitt 10 |
+| Upstream-Beiträge | Abstimmung mit dem Cyclone-Projekt zu den Punkten aus Abschnitt 10 |
+| XSD-Fragmente aus Plugins | Wie werden die Fragmente der Plugins mit der XSD des Kerns zusammengeführt (Namespaces pro Plugin, `xs:any` mit Prüfung)? |
+| TypeInfo bei `rmw_cyclonedds` (ROS 2) | Zu prüfen |
+
+## 15. Vergleich mit anderen DDS-Routern
+
+Stand der Recherche: 2026-12. Einträge mit „?“ sind nicht verifiziert und vor einer Veröffentlichung zu prüfen.
+
+| | **cyclonedds-router** (geplant) | **RTI Routing Service** | **eProsima DDS Router** | **zenoh-bridge-dds / -ros2dds** | **ROS 2 domain_bridge** |
+|---|---|---|---|---|---|
+| Lizenz | EPL-2.0 / BSD-3 | kommerziell (Connext) | Apache-2.0 | EPL-2.0 / Apache-2.0 | Apache-2.0 |
+| Sprache | C | C/C++ | C++ | Rust (nutzt Cyclone intern) | C++ |
+| Prinzip | DDS ↔ DDS direkt, kleiner Kern + Plugins | DDS ↔ DDS/andere (Adapter) | DDS ↔ DDS direkt | DDS → Zenoh → DDS | ROS-Topic ↔ ROS-Topic |
+| Internes Datenmodell | serialisiert, Typ optional | DynamicData, Typ nötig | serialisiert, typagnostisch | rohes CDR | ROS serialisiert |
+| Typen beschaffen | TypeInfo/Lookup, IDL zur Laufzeit, Types-Plugin | TypeObject, XML-Typen | nicht nötig | nicht nötig | ROS-Typsupport |
+| Ohne Typinfo weiterleiten | ja (Opaque) | nein, Route wartet ? | ja | ja | – |
+| Topic umbenennen | ja, Regex + Variablen | ja | nein ? | Präfix/Scope | ja |
+| Partition umschreiben | ja | ja | nur pro Topic festlegen ? | nein | – |
+| QoS-Override | ja | ja | ja | eingeschränkt | ja |
+| Feldtransformation per Konfiguration | ja, Plugin (Phase 3) | ja (Field Transformation) | nein | nein | nein |
+| Transform-Plugins | C-API | C/C++ | nein | nein | nein |
+| Processors n→m (Aggregation, Split, Join) | ja, Plugins | ja | nein | nein | nein |
+| Nicht-DDS-Anbindung | nein | ja (Adapter) | nein | ja (über Zenoh) | nein |
+| n:m / Mesh | ja | ja | ja (alle an alle) | über das Zenoh-Netz | 1:1 pro Bridge |
+| WAN / NAT | über Cyclone-Config | ja | ja | Kernstärke | nein |
+| Threading | Worker pro Kante | Sessions, konfigurierbar | intern | intern | nein |
+| Hot-Reload, Monitoring, Remote-Admin | ja (Phase 2/3, Admin als Plugin) | ja | ja | Admin-Space | nein |
+
+### Positionierung
+
+- **Funktional mit RTI gleichziehen**, aber offen (EPL/BSD), nativ auf Cyclone und mit kleinem Kern. Die Funktionen kommen als mitgelieferte Plugins.
+- **Über RTI hinaus:**
+  - Opaque-Rückfall für Systeme mit anderen Herstellern oder alten Teilnehmern
+  - IDL direkt zur Laufzeit statt Konvertierung nach XML
+  - Variablen in Mappings
+  - n:m als Normalfall
+- **Bewusst nicht:** WAN/NAT-Traversal und Nicht-DDS-Protokolle. Dafür gibt es Zenoh im selben Ökosystem. Die Doku sollte zeigen, wie man beides kombiniert.
