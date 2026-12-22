@@ -22,32 +22,36 @@
 extern "C" {
 #endif
 
-/* Forwards a topic from one domain to another.
+/* Forwards a topic from one domain to another, for a group of writers.
 
    Each writer in the source domain is represented by a writer of its own in the target domain, its
    mirror. This has the same QoS and exists for as long as the source writer does, hence everything
    that depends on the writer (ownership, liveliness, registrations of instances, partitions) works
    in the target domain without the router having to know about it.
 
-   A bridge has a single source and a single target, forwarding from or to multiple domains requires
-   multiple bridges. Each has its own reader, buffer and thread, so that one that is slow doesn't
-   affect the others. Cyclone shares the samples between the readers.
-
-   All bridges in a domain must use the same participant: the reader ignores all writers of its own
-   participant, which prevents data from going round in circles. It follows that data forwarded into a
-   domain isn't forwarded from there to yet another one. */
+   A bridge doesn't do anything by itself, it is up to the edge to call it when there is something to
+   do. Except for getting the statistics all calls must be made by a single thread. */
 struct dds__router_bridge;
 
-struct dds__router_bridge_config {
-  dds_entity_t source; /* participant */
-  dds_entity_t target; /* participant */
-  const char *topic_name;
-  const char *type_name;
+/* A single reader is sufficient for all writers of a topic for which these are the same. It can
+   match other writers as well, because a best-effort reader matches a reliable writer. The bridge
+   ignores those: they belong to another one. */
+struct dds__router_writer_group {
+  char *topic_name;
+  char *type_name;
   bool has_key;
-  const dds_topic_descriptor_t *desc; /* NULL if unknown */
-  bool no_keyhash; /* don't ask for the key hash, for testing what happens if a source doesn't provide it */
-  const dds_qos_t *reader_qos; /* determines which writers match, NULL for the default */
-  uint32_t max_samples; /* size of the reader cache */
+  bool reliable;
+  bool transient_local; /* or higher */
+  bool exclusive;       /* ownership */
+};
+
+struct dds__router_bridge_config {
+  dds_entity_t source;       /* participant */
+  dds_entity_t target;       /* participant */
+  dds_entity_t publications; /* reader for DCPSPublication in the source domain */
+  const struct dds__router_writer_group *group;
+  bool no_keyhash;           /* don't ask for the key hash, for testing what happens if a source doesn't provide it */
+  uint32_t max_samples;      /* size of the reader cache */
   enum dds__router_overflow overflow;
 };
 
@@ -56,32 +60,73 @@ struct dds__router_bridge_stats {
   uint32_t mirrors;      /* current number of mirrors */
   uint64_t forwarded;    /* number of samples written */
   /* Samples not forwarded: */
+  uint64_t ignored;      /* writer belongs to another bridge */
   uint64_t no_mirror;    /* creating the mirror failed */
   uint64_t no_identity;  /* instance unknown, but the QoS of the writer requires it */
   uint64_t no_payload;   /* only a key hash that can't be converted to a key */
   uint64_t write_failed; /* writing failed, e.g. a timeout */
 };
 
+/** @brief Gets the group for a writer, free it with dds__router_writer_group_fini */
+void dds__router_writer_group_init (struct dds__router_writer_group *group, const dds_builtintopic_endpoint_t *writer);
+
+/** @brief Frees the contents of the group */
+void dds__router_writer_group_fini (struct dds__router_writer_group *group);
+
+/** @brief Returns whether two groups are the same */
+bool dds__router_writer_group_equal (const struct dds__router_writer_group *a, const struct dds__router_writer_group *b);
+
 /**
- * @brief Creates a bridge
+ * @brief Gets the endpoint data of a writer
  *
- * It starts receiving data immediately, but it doesn't forward anything until it is started.
+ * Cyclone writes it to DCPSPublication before matching the writer with any reader. So once there is
+ * data it is available from there, and because of the instance still having a sample it remains so
+ * after the writer is gone, until it is taken.
  *
- * @param[out] bridge  the new bridge
- * @param[in]  config  the configuration, not needed afterwards
+ * @param[in] publications  reader for DCPSPublication
+ * @param[in] writer        instance handle of the writer
  *
- * @returns DDS_RETCODE_OK or an error code
+ * @returns the endpoint, to be freed with dds_builtintopic_free_endpoint, or NULL if unknown
  */
+dds_builtintopic_endpoint_t *dds__router_get_publication (dds_entity_t publications, dds_instance_handle_t writer);
+
+/** @brief Creates a bridge */
 dds_return_t dds__router_bridge_new (struct dds__router_bridge **bridge, const struct dds__router_bridge_config *config);
 
-/** @brief Starts forwarding data */
-dds_return_t dds__router_bridge_start (struct dds__router_bridge *bridge);
-
-/** @brief Stops forwarding data, but retains the mirrors and continues receiving. It can be started again. */
-void dds__router_bridge_stop (struct dds__router_bridge *bridge);
-
-/** @brief Stops the bridge if needed, then frees it */
+/** @brief Frees the bridge */
 void dds__router_bridge_free (struct dds__router_bridge *bridge);
+
+/** @brief Returns the group of writers that it is for */
+const struct dds__router_writer_group *dds__router_bridge_group (const struct dds__router_bridge *bridge);
+
+/** @brief Returns the reader, for waiting for the DATA_AVAILABLE and SUBSCRIPTION_MATCHED statuses */
+dds_entity_t dds__router_bridge_reader (const struct dds__router_bridge *bridge);
+
+/** @brief Determines the matching source writers and creates mirrors for the new ones */
+void dds__router_bridge_update_matched (struct dds__router_bridge *bridge);
+
+/** @brief Returns whether the source writer matched at the time of the last dds__router_bridge_update_matched */
+bool dds__router_bridge_is_matched (const struct dds__router_bridge *bridge, dds_instance_handle_t writer);
+
+/**
+ * @brief Forwards what is in the reader cache
+ *
+ * @returns whether there is nothing left. If not the function must be called again, it limits how long
+ *          it takes if data keeps coming in.
+ */
+bool dds__router_bridge_forward (struct dds__router_bridge *bridge);
+
+/**
+ * @brief Forgets source writers that are gone
+ *
+ * To be called only if everything received before dds__router_bridge_update_matched has been forwarded.
+ *
+ * @returns whether there are no source writers left
+ */
+bool dds__router_bridge_cleanup (struct dds__router_bridge *bridge);
+
+/** @brief Does what needs to be done at certain times and returns when to do so again */
+dds_time_t dds__router_bridge_handle_timers (struct dds__router_bridge *bridge, dds_time_t tnow);
 
 /** @brief Gets the statistics */
 void dds__router_bridge_get_stats (struct dds__router_bridge *bridge, struct dds__router_bridge_stats *stats);

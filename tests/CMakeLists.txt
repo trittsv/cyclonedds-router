@@ -21,7 +21,7 @@ target_link_libraries(test_common PUBLIC
   ucunit test_types test_types_no_type_info CycloneDDS::ddsc)
 
 add_cunit_executable(cunit_router
-  bridge.c
+  edge.c
   events.c
   harness.c
   reader_cache.c

@@ -8,7 +8,7 @@
 //
 // SPDX-License-Identifier: EPL-2.0 OR BSD-3-Clause
 
-/* Measures the cost of a bridge. The router, the source and the target application each run in a
+/* Measures the cost of an edge. The router, the source and the target application each run in a
    process of their own, communicating over the loopback interface. */
 
 #include <signal.h>
@@ -27,7 +27,7 @@
 #include "dds/ddsrt/heap.h"
 
 #include "TestTypes.h"
-#include "dds__router_bridge.h"
+#include "dds__router_edge.h"
 
 #define TOPIC "benchmark"
 #define DURATION DDS_SECS (5)
@@ -208,41 +208,33 @@ static pid_t start (const char *role, uint32_t arg1, uint32_t arg2)
   return pid;
 }
 
-static struct dds__router_bridge *create_bridge (dds_entity_t source, dds_entity_t target, uint32_t topic)
+static bool accept_topic (void *arg, const char *name)
 {
-  char name[32];
-  dds_qos_t *qos = create_qos ();
-  const struct dds__router_bridge_config config = {
-    .source = source, .target = target, .topic_name = topic_name (name, sizeof (name), topic), .type_name = RouterTest_Blob_desc.m_typename,
-    .has_key = true, .reader_qos = qos, .max_samples = 10000, .overflow = DDS__ROUTER_OVERFLOW_DROP_OLDEST
-  };
-  struct dds__router_bridge *b;
-  check (dds__router_bridge_new (&b, &config), "bridge");
-  dds_delete_qos (qos);
-  return b;
+  (void) arg; (void) name;
+  return true;
 }
 
-static uint32_t count_mirrors (struct dds__router_bridge *b)
+static struct dds__router_edge *create_edge (dds_entity_t source, dds_entity_t target)
 {
-  struct dds__router_bridge_stats stats;
-  dds__router_bridge_get_stats (b, &stats);
-  return stats.mirrors;
+  const struct dds__router_edge_config config = {
+    .source = source, .target = target, .accept_topic = accept_topic,
+    .max_samples = 10000, .overflow = DDS__ROUTER_OVERFLOW_DROP_OLDEST
+  };
+  struct dds__router_edge *e;
+  check (dds__router_edge_new (&e, &config), "edge");
+  return e;
 }
 
 /* Returns the time it took, waiting for at most 60s */
-static double wait_mirrors (struct dds__router_bridge **b, uint32_t n_bridges, uint32_t n)
+static double wait_mirrors (struct dds__router_edge *e, uint32_t n)
 {
   const dds_time_t t0 = dds_time ();
-  while (1)
+  struct dds__router_edge_stats stats;
+  while (dds__router_edge_get_stats (e, &stats), stats.total.mirrors != n)
   {
-    uint32_t count = 0;
-    for (uint32_t i = 0; i < n_bridges; i++)
-      count += count_mirrors (b[i]);
-    if (count == n)
-      break;
     if (dds_time () - t0 > DDS_SECS (60))
     {
-      (void) printf ("  timeout: %u mirrors instead of %u\n", count, n);
+      (void) printf ("  timeout: %u mirrors instead of %u\n", stats.total.mirrors, n);
       break;
     }
     dds_sleepfor (DDS_MSECS (1));
@@ -255,30 +247,23 @@ static void measure_scale (uint32_t n, uint32_t n_topics)
   const dds_entity_t source = create_participant (1), target = create_participant (2);
   const pid_t target_pid = start ("throughput", 2, 1);
   const double heap0 = heap_in_use ();
-  struct dds__router_bridge **b = ddsrt_malloc (n_topics * sizeof (*b));
-  for (uint32_t i = 0; i < n_topics; i++)
-    b[i] = create_bridge (source, target, i);
+  struct dds__router_edge *e = create_edge (source, target);
   const pid_t source_pid = start ("idle", n, n_topics);
   /* discovering the source writers */
   dds_sleepfor (DDS_SECS (4));
   const double heap1 = heap_in_use ();
-  const dds_time_t t0 = dds_time ();
-  for (uint32_t i = 0; i < n_topics; i++)
-    check (dds__router_bridge_start (b[i]), "start");
-  (void) wait_mirrors (b, n_topics, n);
-  const double tcreate = (double) (dds_time () - t0) / 1e9;
+  check (dds__router_edge_start (e), "start");
+  const double tcreate = wait_mirrors (e, n);
   dds_sleepfor (DDS_SECS (2));
   const double heap2 = heap_in_use ();
   (void) kill (source_pid, SIGTERM);
   (void) waitpid (source_pid, NULL, 0);
-  const double tdelete = wait_mirrors (b, n_topics, 0);
-  (void) printf ("%u writers, %u topics: before start %.1f kB, mirrors %.1f kB per writer, created in %.3f s, gone %.1f s after killing the source\n",
-    n, n_topics, (heap1 - heap0) / n / 1024, (heap2 - heap1) / n / 1024, tcreate, tdelete);
+  const double tdelete = wait_mirrors (e, 0);
+  (void) printf ("%u writers, %u topics: before start %.1f kB, total %.1f kB per writer, created in %.3f s, gone %.1f s after killing the source\n",
+    n, n_topics, (heap1 - heap0) / n / 1024, (heap2 - heap0) / n / 1024, tcreate, tdelete);
   (void) kill (target_pid, SIGTERM);
   (void) waitpid (target_pid, NULL, 0);
-  for (uint32_t i = 0; i < n_topics; i++)
-    dds__router_bridge_free (b[i]);
-  ddsrt_free (b);
+  dds__router_edge_free (e);
 }
 
 #define MAX_TARGETS 8u
@@ -287,13 +272,13 @@ static void measure_scale (uint32_t n, uint32_t n_topics)
 static void measure_data (uint32_t size, uint32_t interval_us, uint32_t n_targets)
 {
   (void) printf ("%u bytes, %s, %u target domains\n", size, interval_us ? "periodic" : "maximum rate", n_targets);
-  struct dds__router_bridge *b[MAX_TARGETS];
+  struct dds__router_edge *e[MAX_TARGETS];
   pid_t target_pid[MAX_TARGETS];
   const dds_entity_t source = n_targets ? create_participant (1) : 0;
   for (uint32_t i = 0; i < n_targets; i++)
   {
-    b[i] = create_bridge (source, create_participant (2 + i), 0);
-    check (dds__router_bridge_start (b[i]), "start");
+    e[i] = create_edge (source, create_participant (2 + i));
+    check (dds__router_edge_start (e[i]), "start");
   }
   const uint32_t n_apps = n_targets ? n_targets : 1;
   for (uint32_t i = 0; i < n_apps; i++)
@@ -305,11 +290,12 @@ static void measure_data (uint32_t size, uint32_t interval_us, uint32_t n_target
     (void) waitpid (target_pid[i], NULL, 0);
   for (uint32_t i = 0; i < n_targets; i++)
   {
-    struct dds__router_bridge_stats stats;
-    dds__router_bridge_get_stats (b[i], &stats);
+    struct dds__router_edge_stats edge_stats;
+    dds__router_edge_get_stats (e[i], &edge_stats);
+    const struct dds__router_bridge_stats stats = edge_stats.total;
     (void) printf ("  router: received %llu forwarded %llu dropped %llu failed %llu\n", (unsigned long long) stats.input.received,
       (unsigned long long) stats.forwarded, (unsigned long long) stats.input.dropped, (unsigned long long) stats.write_failed);
-    dds__router_bridge_free (b[i]);
+    dds__router_edge_free (e[i]);
   }
 }
 

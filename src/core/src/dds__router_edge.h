@@ -1,0 +1,79 @@
+// Copyright(c) 2026 Contributors to the Eclipse Foundation
+//
+// This program and the accompanying materials are made available under the
+// terms of the Eclipse Public License v. 2.0 which is available at
+// http://www.eclipse.org/legal/epl-2.0, or the Eclipse Distribution License
+// v. 1.0 which is available at
+// http://www.eclipse.org/org/documents/edl-v10.php.
+//
+// SPDX-License-Identifier: EPL-2.0 OR BSD-3-Clause
+
+#ifndef DDS__ROUTER_EDGE_H
+#define DDS__ROUTER_EDGE_H
+
+#include <stdbool.h>
+#include <stdint.h>
+
+#include "dds/dds.h"
+
+#include "dds__router_bridge.h"
+
+#if defined (__cplusplus)
+extern "C" {
+#endif
+
+/* Forwards topics from one domain to another. The topics are discovered automatically: there is a
+   bridge for each group of writers that exists in the source domain.
+
+   An edge has a single source and a single target, forwarding from or to multiple domains requires
+   multiple edges. Each has its own thread, so that one that is slow doesn't affect the others.
+   Cyclone shares the samples between the readers.
+
+   All edges must use the same participant for a domain: the readers ignore all writers of their own
+   participant, which prevents data from going round in circles. It follows that data forwarded into a
+   domain isn't forwarded from there to yet another one. */
+struct dds__router_edge;
+
+struct dds__router_edge_config {
+  dds_entity_t source; /* participant */
+  dds_entity_t target; /* participant */
+  /* Returns whether to forward a topic, called by the thread of the edge */
+  bool (*accept_topic) (void *arg, const char *topic_name);
+  void *accept_topic_arg;
+  bool no_keyhash;      /* see dds__router_bridge_config */
+  uint32_t max_samples; /* for each bridge */
+  enum dds__router_overflow overflow;
+};
+
+struct dds__router_edge_stats {
+  uint32_t bridges; /* current number of bridges */
+  struct dds__router_bridge_stats total; /* for all bridges, including those that no longer exist */
+};
+
+/**
+ * @brief Creates an edge
+ *
+ * @param[out] edge    the new edge
+ * @param[in]  config  the configuration, not needed afterwards
+ *
+ * @returns DDS_RETCODE_OK or an error code
+ */
+dds_return_t dds__router_edge_new (struct dds__router_edge **edge, const struct dds__router_edge_config *config);
+
+/** @brief Starts discovering topics and forwarding data */
+dds_return_t dds__router_edge_start (struct dds__router_edge *edge);
+
+/** @brief Stops the thread. Existing bridges are retained and continue receiving, it can be started again. */
+void dds__router_edge_stop (struct dds__router_edge *edge);
+
+/** @brief Stops the edge if needed, then frees it */
+void dds__router_edge_free (struct dds__router_edge *edge);
+
+/** @brief Gets the statistics */
+void dds__router_edge_get_stats (struct dds__router_edge *edge, struct dds__router_edge_stats *stats);
+
+#if defined (__cplusplus)
+}
+#endif
+
+#endif /* DDS__ROUTER_EDGE_H */

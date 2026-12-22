@@ -13,75 +13,98 @@
 
 #include "dds/ddsi/ddsi_serdata.h"
 #include "dds/ddsrt/heap.h"
+#include "dds/ddsrt/string.h"
 
 #include "TestTypes.h"
-#include "dds__router_bridge.h"
+#include "dds__router_edge.h"
 #include "events.h"
 #include "test_common.h"
 
-static struct dds__router_bridge *create_bridge (dds_entity_t source, dds_entity_t target, const char *topic_name, const struct test_type *type, bool request_keyhash, const dds_qos_t *reader_qos)
+static bool accept_topic (void *arg, const char *topic_name)
 {
-  dds_qos_t *qos = reader_qos ? NULL : test_create_qos ();
-  const struct dds__router_bridge_config config = {
+  return arg == NULL || strcmp (arg, topic_name) == 0;
+}
+
+/* topic_name is the one to forward, NULL for all */
+static struct dds__router_edge *create_edge (dds_entity_t source, dds_entity_t target, char *topic_name, bool request_keyhash, uint32_t max_samples, enum dds__router_overflow overflow)
+{
+  const struct dds__router_edge_config config = {
     .source = source,
     .target = target,
-    .topic_name = topic_name,
-    .type_name = type->desc->m_typename,
-    .has_key = type->has_key,
-    .desc = NULL,
+    .accept_topic = accept_topic,
+    .accept_topic_arg = topic_name,
     .no_keyhash = !request_keyhash,
-    .reader_qos = reader_qos ? reader_qos : qos,
-    .max_samples = 1000,
-    .overflow = DDS__ROUTER_OVERFLOW_DROP_OLDEST
+    .max_samples = max_samples,
+    .overflow = overflow
   };
-  struct dds__router_bridge *b;
-  const dds_return_t rc = dds__router_bridge_new (&b, &config);
+  struct dds__router_edge *e;
+  const dds_return_t rc = dds__router_edge_new (&e, &config);
   CU_ASSERT_EQ_FATAL (rc, DDS_RETCODE_OK);
-  dds_delete_qos (qos);
-  return b;
+  return e;
 }
 
-static void start (struct dds__router_bridge *b)
+static void start (struct dds__router_edge *e)
 {
-  const dds_return_t rc = dds__router_bridge_start (b);
+  const dds_return_t rc = dds__router_edge_start (e);
   CU_ASSERT_EQ_FATAL (rc, DDS_RETCODE_OK);
 }
 
-static struct dds__router_bridge_stats get_stats (struct dds__router_bridge *b)
+static uint32_t count_bridges (struct dds__router_edge *e)
 {
-  struct dds__router_bridge_stats stats;
-  dds__router_bridge_get_stats (b, &stats);
-  return stats;
+  struct dds__router_edge_stats stats;
+  dds__router_edge_get_stats (e, &stats);
+  return stats.bridges;
+}
+
+static struct dds__router_bridge_stats get_stats (struct dds__router_edge *e)
+{
+  struct dds__router_edge_stats stats;
+  dds__router_edge_get_stats (e, &stats);
+  return stats.total;
 }
 
 struct stats_arg {
-  struct dds__router_bridge *b;
+  struct dds__router_edge *e;
   uint64_t received;
   uint32_t mirrors;
+  uint32_t bridges;
 };
 
 static bool stats_received (void *varg)
 {
   const struct stats_arg *arg = varg;
-  return get_stats (arg->b).input.received >= arg->received;
+  return get_stats (arg->e).input.received >= arg->received;
 }
 
 static bool stats_mirrors (void *varg)
 {
   const struct stats_arg *arg = varg;
-  return get_stats (arg->b).mirrors == arg->mirrors;
+  return get_stats (arg->e).mirrors == arg->mirrors;
 }
 
-static void wait_bridge_received (struct dds__router_bridge *b, uint64_t n)
+static bool stats_bridges (void *varg)
 {
-  struct stats_arg arg = { .b = b, .received = n };
+  const struct stats_arg *arg = varg;
+  return count_bridges (arg->e) == arg->bridges;
+}
+
+static void wait_bridges (struct dds__router_edge *e, uint32_t n)
+{
+  struct stats_arg arg = { .e = e, .bridges = n };
+  const bool ok = test_wait_until (stats_bridges, &arg, TEST_TIMEOUT);
+  CU_ASSERT_FATAL (ok);
+}
+
+static void wait_edge_received (struct dds__router_edge *e, uint64_t n)
+{
+  struct stats_arg arg = { .e = e, .received = n };
   const bool ok = test_wait_until (stats_received, &arg, TEST_TIMEOUT);
   CU_ASSERT_FATAL (ok);
 }
 
-static void wait_mirrors (struct dds__router_bridge *b, uint32_t n)
+static void wait_mirrors (struct dds__router_edge *e, uint32_t n)
 {
-  struct stats_arg arg = { .b = b, .mirrors = n };
+  struct stats_arg arg = { .e = e, .mirrors = n };
   const bool ok = test_wait_until (stats_mirrors, &arg, TEST_TIMEOUT);
   CU_ASSERT_FATAL (ok);
 }
@@ -163,7 +186,7 @@ static dds_return_t dispose_ts (dds_entity_t wr, const void *data) { return dds_
 static dds_return_t unregister_ts (dds_entity_t wr, const void *data) { return dds_unregister_instance_ts (wr, data, next_timestamp++); }
 
 /* All operations arrive in the target domain, also if there is a delay in the router */
-CU_Test (router_bridge, lifecycle, .fini = test_fini, .timeout = 60)
+CU_Test (router_edge, lifecycle, .fini = test_fini, .timeout = 60)
 {
   const struct setup s = setup ();
   for (size_t i = 0; i < test_types_count; i++)
@@ -172,8 +195,12 @@ CU_Test (router_bridge, lifecycle, .fini = test_fini, .timeout = 60)
     const dds_entity_t wr = test_create_writer (s.app1, type, type->name, NULL);
     const dds_entity_t rd = test_create_reader (s.app2, type, type->name, NULL);
     const struct cache_reader cr = create_cache_reader (s.app2, type->name, type, false, true, 100, DDS__ROUTER_OVERFLOW_DROP_OLDEST);
-    struct dds__router_bridge *b = create_bridge (s.router1, s.router2, type->name, type, true, NULL);
-    test_wait_matched (wr, 1);
+    char *topic_name = ddsrt_strdup (type->name);
+    struct dds__router_edge *e = create_edge (s.router1, s.router2, topic_name, true, 1000, DDS__ROUTER_OVERFLOW_DROP_OLDEST);
+    start (e);
+    wait_mirrors (e, 1);
+    test_wait_matched (wr, 1); /* else only the latest sample is certain to arrive */
+    dds__router_edge_stop (e);
 
     const dds_time_t t0 = next_timestamp = dds_time ();
     apply (type, write_ts, wr, 1, 10);
@@ -182,10 +209,10 @@ CU_Test (router_bridge, lifecycle, .fini = test_fini, .timeout = 60)
     apply (type, writedispose_ts, wr, 1, 12);
     apply (type, write_ts, wr, 1, 13);
     apply (type, unregister_ts, wr, 1, 0);
-    wait_bridge_received (b, 6);
-    CU_ASSERT_EQ_FATAL (get_stats (b).forwarded, 0);
+    wait_edge_received (e, 6);
+    CU_ASSERT_EQ_FATAL (get_stats (e).forwarded, 0);
     wait_discovered (s.router2, type->name, 2);
-    start (b);
+    start (e);
 
     struct dds__router_event events[MAX_EVENTS];
     const uint32_t n = take_n (cr.rhc, events, 6);
@@ -195,16 +222,17 @@ CU_Test (router_bridge, lifecycle, .fini = test_fini, .timeout = 60)
     check_events (events, n, rd, type, type->has_key ? "1=10 1! 1=11 1=12! 1=13 1?" : "0=10 0! 0=11 0=12! 0=13 0?");
     /* 10, 11 and 12 are of earlier generations of the instance */
     test_expect (rd, type, type->has_key ? "1=10? 1=11? 1=12? 1=13?" : "0=10? 0=11? 0=12? 0=13?");
-    const struct dds__router_bridge_stats stats = get_stats (b);
+    const struct dds__router_bridge_stats stats = get_stats (e);
     CU_ASSERT_EQ_FATAL (stats.forwarded, 6);
     CU_ASSERT_EQ_FATAL (stats.no_mirror + stats.no_identity + stats.no_payload + stats.write_failed, 0);
-    dds__router_bridge_free (b);
+    dds__router_edge_free (e);
+    ddsrt_free (topic_name);
   }
 }
 
 /* The state of the instances is correct for current and future readers in the target domain, also
    if the source writer only keeps the latest sample */
-CU_Test (router_bridge, instances, .fini = test_fini, .timeout = 60)
+CU_Test (router_edge, instances, .fini = test_fini, .timeout = 60)
 {
   const struct setup s = setup ();
   const dds_entity_t late_app2 = test_create_participant (2);
@@ -218,8 +246,9 @@ CU_Test (router_bridge, instances, .fini = test_fini, .timeout = 60)
     const dds_entity_t wr = create_writer_qos (s.app1, type, type->name, qos);
     dds_delete_qos (qos);
     const dds_entity_t rd = test_create_reader (s.app2, type, type->name, NULL);
-    struct dds__router_bridge *b = create_bridge (s.router1, s.router2, type->name, type, true, NULL);
-    start (b);
+    char *topic_name = ddsrt_strdup (type->name);
+    struct dds__router_edge *e = create_edge (s.router1, s.router2, topic_name, true, 1000, DDS__ROUTER_OVERFLOW_DROP_OLDEST);
+    start (e);
     test_wait_matched (wr, 1);
     test_wait_matched (rd, 1);
     apply (type, dds_write, wr, 1, 1);
@@ -233,20 +262,21 @@ CU_Test (router_bridge, instances, .fini = test_fini, .timeout = 60)
 
     const struct cache_reader late = create_cache_reader (late_app2, type->name, type, false, true, 100, DDS__ROUTER_OVERFLOW_DROP_OLDEST);
     expect_events (&late, rd, type, 2, "1=2 2!");
-    dds__router_bridge_free (b);
+    dds__router_edge_free (e);
+    ddsrt_free (topic_name);
   }
 }
 
 /* The mirror has the QoS of the source writer */
-CU_Test (router_bridge, writer_qos, .fini = test_fini, .timeout = 30)
+CU_Test (router_edge, writer_qos, .fini = test_fini, .timeout = 30)
 {
   const struct test_type *type = &test_types[0];
   const struct setup s = setup ();
   dds_qos_t *any = test_create_qos ();
   dds_qset_partition1 (any, "*");
   dds_qset_ownership (any, DDS_OWNERSHIP_EXCLUSIVE);
-  struct dds__router_bridge *b = create_bridge (s.router1, s.router2, "topic", type, true, any);
-  start (b);
+  struct dds__router_edge *e = create_edge (s.router1, s.router2, NULL, true, 1000, DDS__ROUTER_OVERFLOW_DROP_OLDEST);
+  start (e);
 
   dds_qos_t *qos = test_create_qos ();
   dds_qset_partition (qos, 2, (const char *[]) { "a", "b" });
@@ -263,7 +293,7 @@ CU_Test (router_bridge, writer_qos, .fini = test_fini, .timeout = 30)
   CU_ASSERT_GT_FATAL (rd, 0);
   dds_delete_qos (any);
   test_wait_matched (rd, 1);
-  CU_ASSERT_EQ_FATAL (get_stats (b).input.received, 0);
+  CU_ASSERT_EQ_FATAL (get_stats (e).input.received, 0);
   dds_instance_handle_t ih;
   const dds_return_t n = dds_get_matched_publications (rd, &ih, 1);
   CU_ASSERT_EQ_FATAL (n, 1);
@@ -290,17 +320,17 @@ CU_Test (router_bridge, writer_qos, .fini = test_fini, .timeout = 30)
   dds_free (parts);
   dds_free (userdata);
   dds_builtintopic_free_endpoint (ep);
-  dds__router_bridge_free (b);
+  dds__router_edge_free (e);
 }
 
-/* With a bridge between each pair of domains each sample arrives exactly once in each domain, and
+/* With an edge between each pair of domains each sample arrives exactly once in each domain, and
    nothing continues to circulate */
-CU_Test (router_bridge, no_feedback, .fini = test_fini, .timeout = 30)
+CU_Test (router_edge, no_feedback, .fini = test_fini, .timeout = 30)
 {
 #define N_DOMAINS 3
   const struct test_type *type = &test_types[0];
   dds_entity_t router[N_DOMAINS], wr[N_DOMAINS], rd[N_DOMAINS];
-  struct dds__router_bridge *b[N_DOMAINS][N_DOMAINS];
+  struct dds__router_edge *e[N_DOMAINS][N_DOMAINS];
   for (uint32_t i = 0; i < N_DOMAINS; i++)
   {
     const dds_entity_t app = test_create_participant (i + 1);
@@ -311,10 +341,10 @@ CU_Test (router_bridge, no_feedback, .fini = test_fini, .timeout = 30)
   for (uint32_t i = 0; i < N_DOMAINS; i++)
     for (uint32_t j = 0; j < N_DOMAINS; j++)
       if (i != j)
-        start (b[i][j] = create_bridge (router[i], router[j], "topic", type, true, NULL));
+        start (e[i][j] = create_edge (router[i], router[j], NULL, true, 1000, DDS__ROUTER_OVERFLOW_DROP_OLDEST));
   for (uint32_t i = 0; i < N_DOMAINS; i++)
   {
-    test_wait_matched (wr[i], N_DOMAINS); /* application and two bridges */
+    test_wait_matched (wr[i], N_DOMAINS); /* application and two edges */
     test_wait_matched (rd[i], N_DOMAINS); /* application and two mirrors */
   }
 
@@ -332,11 +362,12 @@ CU_Test (router_bridge, no_feedback, .fini = test_fini, .timeout = 30)
     {
       if (i == j)
         continue;
-      const struct dds__router_bridge_stats stats = get_stats (b[i][j]);
+      CU_ASSERT_EQ_FATAL (count_bridges (e[i][j]), 1);
+      const struct dds__router_bridge_stats stats = get_stats (e[i][j]);
       CU_ASSERT_EQ_FATAL (stats.input.received, 1);
       CU_ASSERT_EQ_FATAL (stats.forwarded, 1);
       CU_ASSERT_EQ_FATAL (stats.mirrors, 1);
-      dds__router_bridge_free (b[i][j]);
+      dds__router_edge_free (e[i][j]);
     }
   }
 #undef N_DOMAINS
@@ -344,21 +375,21 @@ CU_Test (router_bridge, no_feedback, .fini = test_fini, .timeout = 30)
 
 /* Deleting a source writer has the effect it would have without a router, taking into account
    whether it disposes its instances and that others can have written the instance as well */
-CU_Test (router_bridge, writer_deleted, .fini = test_fini, .timeout = 60)
+CU_Test (router_edge, writer_deleted, .fini = test_fini, .timeout = 60)
 {
   const struct test_type *type = &test_types[0];
   const struct setup s = setup ();
   for (int autodispose = 0; autodispose <= 1; autodispose++)
   {
-    const char *topic_name = autodispose ? "autodispose" : "unregister";
+    char *topic_name = autodispose ? "autodispose" : "unregister";
     dds_qos_t *qos = test_create_qos ();
     dds_qset_writer_data_lifecycle (qos, autodispose);
     const dds_entity_t wr1 = create_writer_qos (s.app1, type, topic_name, qos);
     const dds_entity_t wr2 = create_writer_qos (s.app1, type, topic_name, qos);
     dds_delete_qos (qos);
     const dds_entity_t rd = test_create_reader (s.app2, type, topic_name, NULL);
-    struct dds__router_bridge *b = create_bridge (s.router1, s.router2, topic_name, type, true, NULL);
-    start (b);
+    struct dds__router_edge *e = create_edge (s.router1, s.router2, topic_name, true, 1000, DDS__ROUTER_OVERFLOW_DROP_OLDEST);
+    start (e);
     test_wait_matched (wr1, 1);
     test_wait_matched (wr2, 1);
     test_wait_matched (rd, 2);
@@ -370,24 +401,27 @@ CU_Test (router_bridge, writer_deleted, .fini = test_fini, .timeout = 60)
     delete (wr1);
     test_wait_matched (rd, 1);
     test_expect (rd, type, autodispose ? "2!" : "2?");
-    CU_ASSERT_EQ_FATAL (get_stats (b).mirrors, 1);
+    CU_ASSERT_EQ_FATAL (get_stats (e).mirrors, 1);
     delete (wr2);
     test_expect (rd, type, autodispose ? "1!" : "1?");
-    CU_ASSERT_EQ_FATAL (get_stats (b).mirrors, 0);
-    dds__router_bridge_free (b);
+    CU_ASSERT_EQ_FATAL (get_stats (e).mirrors, 0);
+    wait_bridges (e, 0);
+    dds__router_edge_free (e);
   }
 }
 
 /* A writer that is gone by the time its data is forwarded: the data arrives, followed by losing the
    writer. This includes the case where the router never knew the writer while it existed. */
-CU_Test (router_bridge, writer_deleted_before_forwarding, .fini = test_fini, .timeout = 60)
+CU_Test (router_edge, writer_deleted_before_forwarding, .fini = test_fini, .timeout = 60)
 {
   const struct test_type *type = &test_types[0];
   const struct setup s = setup ();
-  dds_qos_t *any = test_create_qos ();
-  dds_qset_partition1 (any, "*");
-  struct dds__router_bridge *b = create_bridge (s.router1, s.router2, "topic", type, true, any);
-  dds_delete_qos (any);
+  struct dds__router_edge *e = create_edge (s.router1, s.router2, NULL, true, 1000, DDS__ROUTER_OVERFLOW_DROP_OLDEST);
+  /* there has to be a bridge for receiving anything while stopped */
+  (void) test_create_writer (s.app1, type, "topic", "other");
+  start (e);
+  wait_mirrors (e, 1);
+  dds__router_edge_stop (e);
   const dds_entity_t rd = test_create_reader (s.app2, type, "topic", "p");
   const dds_entity_t rd_default = test_create_reader (s.app2, type, "topic", NULL);
   wait_discovered (s.router2, "topic", 2);
@@ -398,26 +432,26 @@ CU_Test (router_bridge, writer_deleted_before_forwarding, .fini = test_fini, .ti
     test_wait_matched (wr, 1);
     apply (type, dds_write, wr, (uint32_t) i, i);
     delete (wr);
-    wait_bridge_received (b, (uint64_t) i);
+    wait_edge_received (e, (uint64_t) i);
     if (i >= 2)
     {
       if (i == 2)
-        start (b);
+        start (e);
       wait_writer_lost (rd, (uint32_t) i, 0);
       test_expect (rd, type, (i == 2) ? "1=1? 2=2?" : "3=3?");
     }
   }
   /* correct partition even though the writer didn't exist anymore */
   test_expect (rd_default, type, "");
-  const struct dds__router_bridge_stats stats = get_stats (b);
+  const struct dds__router_bridge_stats stats = get_stats (e);
   CU_ASSERT_EQ_FATAL (stats.forwarded, 3);
   CU_ASSERT_EQ_FATAL (stats.no_mirror, 0);
-  dds__router_bridge_free (b);
+  dds__router_edge_free (e);
 }
 
 /* The mirror is alive for as long as the source writer is, for which it isn't necessary to write
    data. If the source writer continues after having been considered dead so does the mirror. */
-CU_Test (router_bridge, liveliness, .fini = test_fini, .timeout = 60)
+CU_Test (router_edge, liveliness, .fini = test_fini, .timeout = 60)
 {
   const struct test_type *type = &test_types[0];
   const struct setup s = setup ();
@@ -426,8 +460,8 @@ CU_Test (router_bridge, liveliness, .fini = test_fini, .timeout = 60)
   const dds_entity_t wr = create_writer_qos (s.app1, type, "topic", qos);
   dds_delete_qos (qos);
   const dds_entity_t rd = test_create_reader (s.app2, type, "topic", NULL);
-  struct dds__router_bridge *b = create_bridge (s.router1, s.router2, "topic", type, true, NULL);
-  start (b);
+  struct dds__router_edge *e = create_edge (s.router1, s.router2, NULL, true, 1000, DDS__ROUTER_OVERFLOW_DROP_OLDEST);
+  start (e);
   test_wait_matched (wr, 1);
   test_wait_matched (rd, 1);
   dds_return_t rc = dds_assert_liveliness (wr);
@@ -440,27 +474,27 @@ CU_Test (router_bridge, liveliness, .fini = test_fini, .timeout = 60)
     CU_ASSERT_EQ_FATAL (rc, 0);
   }
   test_expect (rd, type, "1=10");
-  wait_mirrors (b, 0);
+  wait_mirrors (e, 0);
   test_expect (rd, type, "1?");
   dds_sleepfor (DDS_MSECS (500));
-  CU_ASSERT_EQ_FATAL (get_stats (b).mirrors, 0);
+  CU_ASSERT_EQ_FATAL (get_stats (e).mirrors, 0);
 
   apply (type, dds_write, wr, 1, 11);
-  wait_mirrors (b, 1);
-  wait_mirrors (b, 0);
+  wait_writer_lost (rd, 2, 0);
   test_expect (rd, type, "1=11?");
+  CU_ASSERT_EQ_FATAL (get_stats (e).mirrors, 0);
   delete (wr);
-  dds__router_bridge_free (b);
+  dds__router_edge_free (e);
 }
 
 /* Without any way of telling instances apart only a volatile writer can be mirrored */
-CU_Test (router_bridge, no_identity, .fini = test_fini, .timeout = 60)
+CU_Test (router_edge, no_identity, .fini = test_fini, .timeout = 60)
 {
   const struct setup s = setup ();
   const struct test_type *type = &test_types[0];
   for (int transient_local = 0; transient_local <= 1; transient_local++)
   {
-    const char *topic_name = transient_local ? "transient_local" : "volatile";
+    char *topic_name = transient_local ? "transient_local" : "volatile";
     dds_qos_t *qos = dds_create_qos ();
     dds_qset_reliability (qos, DDS_RELIABILITY_RELIABLE, DDS_SECS (10));
     dds_qset_durability (qos, transient_local ? DDS_DURABILITY_TRANSIENT_LOCAL : DDS_DURABILITY_VOLATILE);
@@ -468,22 +502,22 @@ CU_Test (router_bridge, no_identity, .fini = test_fini, .timeout = 60)
     const dds_entity_t wr = create_writer_qos (s.app1, type, topic_name, qos);
     const dds_entity_t rd = dds_create_reader (s.app2, dds_create_topic (s.app2, type->desc, topic_name, NULL, NULL), qos, NULL);
     CU_ASSERT_GT_FATAL (rd, 0);
-    struct dds__router_bridge *b = create_bridge (s.router1, s.router2, topic_name, type, false, qos);
+    struct dds__router_edge *e = create_edge (s.router1, s.router2, topic_name, false, 1000, DDS__ROUTER_OVERFLOW_DROP_OLDEST);
     dds_delete_qos (qos);
     wait_discovered (s.router2, topic_name, 1);
-    start (b);
+    start (e);
     test_wait_matched (wr, 1);
     test_wait_matched (rd, 1);
     apply (type, dds_write, wr, 1, 1);
     apply (type, dds_write, wr, 2, 1);
     apply (type, dds_write, wr, 1, 2);
     apply (type, dds_dispose, wr, 2, 0);
-    wait_bridge_received (b, 4);
+    wait_edge_received (e, 4);
     test_expect (rd, type, transient_local ? "" : "1=1 1=2 2=1!");
-    const struct dds__router_bridge_stats stats = get_stats (b);
+    const struct dds__router_bridge_stats stats = get_stats (e);
     CU_ASSERT_EQ_FATAL (stats.no_identity, transient_local ? 4 : 0);
     CU_ASSERT_EQ_FATAL (stats.forwarded, transient_local ? 0 : 4);
-    dds__router_bridge_free (b);
+    dds__router_edge_free (e);
   }
 }
 
@@ -538,7 +572,7 @@ static void blocked_target (enum dds__router_overflow overflow)
   const dds_topic_descriptor_t *desc = &RouterTest_Blob_desc;
   const dds_entity_t app1 = test_create_participant (1), router1 = test_create_participant (1);
   dds_entity_t app[2], router[2], rd[2];
-  struct dds__router_bridge *b[2];
+  struct dds__router_edge *e[2];
   dds_qos_t *qos = test_create_qos ();
   const dds_entity_t wr = dds_create_writer (app1, dds_create_topic (app1, desc, "blob", NULL, NULL), qos, NULL);
   CU_ASSERT_GT_FATAL (wr, 0);
@@ -549,13 +583,8 @@ static void blocked_target (enum dds__router_overflow overflow)
     rd[i] = dds_create_reader (app[i], dds_create_topic (app[i], desc, "blob", NULL, NULL), qos, NULL);
     CU_ASSERT_GT_FATAL (rd[i], 0);
     wait_discovered (router[i], "blob", 1);
-    const struct dds__router_bridge_config config = {
-      .source = router1, .target = router[i], .topic_name = "blob", .type_name = desc->m_typename, .has_key = true,
-      .reader_qos = qos, .max_samples = i ? MAX_SAMPLES : 1000, .overflow = overflow
-    };
-    const dds_return_t rc = dds__router_bridge_new (&b[i], &config);
-    CU_ASSERT_EQ_FATAL (rc, 0);
-    start (b[i]);
+    e[i] = create_edge (router1, router[i], NULL, true, i ? MAX_SAMPLES : 1000, overflow);
+    start (e[i]);
   }
   dds_delete_qos (qos);
   test_wait_matched (wr, 2);
@@ -577,12 +606,12 @@ static void blocked_target (enum dds__router_overflow overflow)
   CU_ASSERT_EQ_FATAL (arg[0].n, N_BLOBS);
 
   /* all but the one that it is trying to write are accounted for */
-  wait_bridge_received (b[1], N_BLOBS);
-  const struct dds__router_bridge_stats stats = get_stats (b[1]);
+  wait_edge_received (e[1], N_BLOBS);
+  const struct dds__router_bridge_stats stats = get_stats (e[1]);
   CU_ASSERT_EQ_FATAL (stats.input.samples, MAX_SAMPLES);
   CU_ASSERT_GT_FATAL (stats.input.dropped, 0);
   CU_ASSERT_EQ_FATAL (stats.forwarded + 1 + stats.input.samples + stats.input.dropped, N_BLOBS);
-  CU_ASSERT_EQ_FATAL (get_stats (b[0]).input.dropped, 0);
+  CU_ASSERT_EQ_FATAL (get_stats (e[0]).input.dropped, 0);
 
   rc = dds_domain_set_deafmute (app[1], false, false, DDS_INFINITY);
   CU_ASSERT_EQ_FATAL (rc, 0);
@@ -592,32 +621,32 @@ static void blocked_target (enum dds__router_overflow overflow)
   CU_ASSERT_EQ_FATAL (arg[1].n, remaining);
   for (uint32_t i = 0; i < 2; i++)
   {
-    CU_ASSERT_EQ_FATAL (get_stats (b[i]).write_failed, 0);
-    dds__router_bridge_free (b[i]);
+    CU_ASSERT_EQ_FATAL (get_stats (e[i]).write_failed, 0);
+    dds__router_edge_free (e[i]);
   }
 #undef MAX_SAMPLES
 #undef N_BLOBS
 }
 
-CU_Test (router_bridge, blocked_target_drop_oldest, .fini = test_fini, .timeout = 60)
+CU_Test (router_edge, blocked_target_drop_oldest, .fini = test_fini, .timeout = 60)
 {
   blocked_target (DDS__ROUTER_OVERFLOW_DROP_OLDEST);
 }
 
-CU_Test (router_bridge, blocked_target_drop_newest, .fini = test_fini, .timeout = 60)
+CU_Test (router_edge, blocked_target_drop_newest, .fini = test_fini, .timeout = 60)
 {
   blocked_target (DDS__ROUTER_OVERFLOW_DROP_NEWEST);
 }
 
 /* Forwards 3 to 4 and 5, and these two to 9. What originates in 3 doesn't continue to 9: that would
-   need a bridge of its own. */
-CU_Test (router_bridge, many_to_many, .fini = test_fini, .timeout = 60)
+   need an edge of its own. */
+CU_Test (router_edge, many_to_many, .fini = test_fini, .timeout = 60)
 {
   static const uint32_t domains[] = { 3, 4, 5, 9 };
-  static const uint32_t bridges[][2] = { { 0, 1 }, { 0, 2 }, { 1, 3 }, { 2, 3 } };
+  static const uint32_t edges[][2] = { { 0, 1 }, { 0, 2 }, { 1, 3 }, { 2, 3 } };
   const struct test_type *type = &test_types[0];
   dds_entity_t app[4], router[4], wr[4], rd[4];
-  struct dds__router_bridge *b[4];
+  struct dds__router_edge *e[4];
   for (uint32_t i = 0; i < 4; i++)
   {
     app[i] = test_create_participant (domains[i]);
@@ -626,12 +655,9 @@ CU_Test (router_bridge, many_to_many, .fini = test_fini, .timeout = 60)
     rd[i] = test_create_reader (test_create_participant (domains[i]), type, "topic", NULL);
   }
   for (uint32_t i = 0; i < 4; i++)
-  {
     wait_discovered (router[i], "topic", 1);
-    b[i] = NULL;
-  }
   for (uint32_t i = 0; i < 4; i++)
-    start (b[i] = create_bridge (router[bridges[i][0]], router[bridges[i][1]], "topic", type, true, NULL));
+    start (e[i] = create_edge (router[edges[i][0]], router[edges[i][1]], NULL, true, 1000, DDS__ROUTER_OVERFLOW_DROP_OLDEST));
   /* application, and the mirrors for each writer in the source domains */
   test_wait_matched (rd[0], 1);
   test_wait_matched (rd[1], 2);
@@ -655,5 +681,147 @@ CU_Test (router_bridge, many_to_many, .fini = test_fini, .timeout = 60)
   delete (wr[2]);
   test_expect (rd[3], type, "1?");
   for (uint32_t i = 0; i < 4; i++)
-    dds__router_bridge_free (b[i]);
+    dds__router_edge_free (e[i]);
+}
+
+/* Topics come and go while running. Only the accepted ones are forwarded, and those of the router
+   itself don't count. */
+CU_Test (router_edge, discovery, .fini = test_fini, .timeout = 60)
+{
+  const struct test_type *type = &test_types[0];
+  const struct setup s = setup ();
+  struct dds__router_edge *all = create_edge (s.router1, s.router2, NULL, true, 1000, DDS__ROUTER_OVERFLOW_DROP_OLDEST);
+  struct dds__router_edge *reverse = create_edge (s.router2, s.router1, NULL, true, 1000, DDS__ROUTER_OVERFLOW_DROP_OLDEST);
+  const dds_entity_t router3 = test_create_participant (3);
+  struct dds__router_edge *one = create_edge (s.router1, router3, "topic_1", true, 1000, DDS__ROUTER_OVERFLOW_DROP_OLDEST);
+  start (all);
+  start (reverse);
+  start (one);
+  for (int round = 1; round <= 2; round++)
+  {
+#define N_TOPICS 5
+    dds_entity_t wr[N_TOPICS], rd[N_TOPICS];
+    for (int32_t i = 0; i < N_TOPICS; i++)
+    {
+      char name[16];
+      (void) snprintf (name, sizeof (name), "topic_%d", (int) i);
+      wr[i] = test_create_writer (s.app1, type, name, NULL);
+      rd[i] = test_create_reader (s.app2, type, name, NULL);
+    }
+    for (int32_t i = 0; i < N_TOPICS; i++)
+    {
+      char expected[16];
+      (void) snprintf (expected, sizeof (expected), "1=%d", (int) i);
+      test_wait_matched (rd[i], 1);
+      apply (type, dds_write, wr[i], 1, i);
+      test_expect (rd[i], type, expected);
+    }
+    wait_bridges (one, 1);
+    CU_ASSERT_EQ_FATAL (count_bridges (all), N_TOPICS);
+    CU_ASSERT_EQ_FATAL (count_bridges (reverse), 0);
+    for (int32_t i = 0; i < N_TOPICS; i++)
+    {
+      delete (wr[i]);
+      test_expect (rd[i], type, "1?");
+      delete (rd[i]);
+    }
+    wait_bridges (all, 0);
+    wait_bridges (one, 0);
+    /* totals include the bridges that are gone */
+    CU_ASSERT_EQ_FATAL (get_stats (all).forwarded, (uint64_t) round * N_TOPICS);
+    CU_ASSERT_EQ_FATAL (get_stats (all).mirrors, 0);
+#undef N_TOPICS
+  }
+  dds__router_edge_free (all);
+  dds__router_edge_free (reverse);
+  dds__router_edge_free (one);
+}
+
+/* A topic that appears while the edge is busy with setting up another one isn't missed. Any later
+   one would cause it to be noticed after all, so there must be none. The delay varies because it is
+   a matter of timing. */
+CU_Test (router_edge, topic_while_busy, .fini = test_fini, .timeout = 60)
+{
+  const struct test_type *type = &test_types[0];
+  const struct setup s = setup ();
+  struct dds__router_edge *e = create_edge (s.router1, s.router2, NULL, true, 1000, DDS__ROUTER_OVERFLOW_DROP_OLDEST);
+  start (e);
+  for (uint32_t i = 0; i < 100; i++)
+  {
+    char name[2][16];
+    dds_entity_t tp[2];
+    for (uint32_t j = 0; j < 2; j++)
+    {
+      (void) snprintf (name[j], sizeof (name[j]), "topic_%u_%u", i, j);
+      tp[j] = dds_create_topic (s.app1, type->desc, name[j], NULL, NULL);
+      CU_ASSERT_GT_FATAL (tp[j], 0);
+    }
+    for (uint32_t j = 0; j < 2; j++)
+    {
+      const dds_entity_t wr = dds_create_writer (s.app1, tp[j], NULL, NULL);
+      CU_ASSERT_GT_FATAL (wr, 0);
+      if (j == 0)
+        dds_sleepfor (DDS_USECS (10) * (i % 50));
+    }
+    wait_mirrors (e, 2 * (i + 1));
+  }
+  dds__router_edge_free (e);
+}
+
+/* Writers of the same topic that need different readers. These readers can match writers of another
+   group, but no data may arrive twice. */
+CU_Test (router_edge, writer_groups, .fini = test_fini, .timeout = 60)
+{
+  static const struct { bool reliable, transient_local, exclusive; } groups[] = {
+    { true, true, false }, { true, false, false }, { false, false, false }, { true, true, true }
+  };
+#define N_GROUPS (sizeof (groups) / sizeof (groups[0]))
+  const struct test_type *type = &test_types[0];
+  const struct setup s = setup ();
+  struct dds__router_edge *e = create_edge (s.router1, s.router2, NULL, true, 1000, DDS__ROUTER_OVERFLOW_DROP_OLDEST);
+  start (e);
+  dds_entity_t rd[2], wr[N_GROUPS];
+  for (int exclusive = 0; exclusive <= 1; exclusive++)
+  {
+    dds_qos_t *qos = dds_create_qos ();
+    dds_qset_history (qos, DDS_HISTORY_KEEP_ALL, 0);
+    dds_qset_ownership (qos, exclusive ? DDS_OWNERSHIP_EXCLUSIVE : DDS_OWNERSHIP_SHARED);
+    rd[exclusive] = dds_create_reader (s.app2, dds_create_topic (s.app2, type->desc, "topic", NULL, NULL), qos, NULL);
+    CU_ASSERT_GT_FATAL (rd[exclusive], 0);
+    dds_delete_qos (qos);
+  }
+  wait_discovered (s.router2, "topic", 2);
+  for (size_t i = 0; i < N_GROUPS; i++)
+  {
+    dds_qos_t *qos = test_create_qos ();
+    dds_qset_reliability (qos, groups[i].reliable ? DDS_RELIABILITY_RELIABLE : DDS_RELIABILITY_BEST_EFFORT, DDS_SECS (10));
+    dds_qset_durability (qos, groups[i].transient_local ? DDS_DURABILITY_TRANSIENT_LOCAL : DDS_DURABILITY_VOLATILE);
+    dds_qset_ownership (qos, groups[i].exclusive ? DDS_OWNERSHIP_EXCLUSIVE : DDS_OWNERSHIP_SHARED);
+    wr[i] = create_writer_qos (s.app1, type, "topic", qos);
+    dds_delete_qos (qos);
+  }
+  test_wait_matched (rd[0], 3);
+  test_wait_matched (rd[1], 1);
+  wait_mirrors (e, N_GROUPS);
+  CU_ASSERT_EQ_FATAL (count_bridges (e), N_GROUPS);
+  /* the number of readers that match, regardless of the bridge being the right one */
+  test_wait_matched (wr[0], 3);
+  test_wait_matched (wr[1], 2);
+  test_wait_matched (wr[2], 1);
+  test_wait_matched (wr[3], 1);
+
+  for (size_t i = 0; i < N_GROUPS; i++)
+  {
+    char expected[16];
+    (void) snprintf (expected, sizeof (expected), "%d=1", (int) i);
+    apply (type, dds_write, wr[i], (uint32_t) i, 1);
+    test_expect (rd[groups[i].exclusive], type, expected);
+  }
+  /* Whether readers of other groups receive the data as well isn't always certain, but some do */
+  const struct dds__router_bridge_stats stats = get_stats (e);
+  CU_ASSERT_EQ_FATAL (stats.forwarded, N_GROUPS);
+  CU_ASSERT_GT_FATAL (stats.ignored, 0);
+  CU_ASSERT_EQ_FATAL (stats.forwarded + stats.ignored, stats.input.received);
+  dds__router_edge_free (e);
+#undef N_GROUPS
 }
