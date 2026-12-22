@@ -43,8 +43,41 @@ const struct dds_router_transform_ops *dds__router_registry_find (const struct d
 /** @brief Returns the operations of a processor, or NULL if there is none with this name */
 const struct dds_router_processor_ops *dds__router_registry_find_processor (const struct dds_router_registry *registry, const char *name);
 
-/** @brief Returns the descriptor of a type registered by a plugin, or NULL if there is none with this name */
-const dds_topic_descriptor_t *dds__router_registry_find_type (const struct dds_router_registry *registry, const char *type_name);
+/**
+ * @brief Adds the types in the configuration
+ *
+ * To be called after loading the plugins, because the elements can refer to types of these.
+ *
+ * @param[in] registry  the registry
+ * @param[in] n         number of elements
+ * @param[in] elems     the "Idl" and "TypeMap" elements, must remain valid
+ *
+ * @returns DDS_RETCODE_OK, or an error code in which case the reason is logged
+ */
+dds_return_t dds__router_registry_add_types (struct dds_router_registry *registry, uint32_t n, struct dds_router_params * const *elems);
+
+/**
+ * @brief Creates the descriptors for the types from IDL files, until then these can't be found
+ *
+ * It does nothing for those that already exist, the descriptors don't depend on the participant.
+ *
+ * @param[in] registry     the registry
+ * @param[in] participant  any participant
+ *
+ * @returns DDS_RETCODE_OK, or an error code in which case the reason is logged
+ */
+dds_return_t dds__router_registry_create_types (struct dds_router_registry *registry, dds_entity_t participant);
+
+/**
+ * @brief Finds a type provided by a plugin or an IDL file
+ *
+ * @param[in] registry    the registry
+ * @param[in] topic_name  name of the topic, there can be a type specified for it
+ * @param[in] type_name   name of the type, used if there is none for the topic
+ *
+ * @returns the descriptor, or NULL if there is none
+ */
+const dds_topic_descriptor_t *dds__router_registry_find_type (const struct dds_router_registry *registry, const char *topic_name, const char *type_name);
 
 #if defined (__cplusplus)
 }

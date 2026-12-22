@@ -60,6 +60,26 @@ order in which they are specified. They come from plugins, `std_transforms` is p
 All elements are described in [etc/cyclonedds-router.xsd](etc/cyclonedds-router.xsd), see
 [examples/config](examples/config) for examples.
 
+### Types
+
+The router doesn't need to know the types of the data, except for:
+
+* plugins that access the contents of the data
+* transient-local topics that have a key, if the writer doesn't send key hashes
+
+It then gets the type from the other participants. For those that don't provide type information
+specify the IDL files, there is no need to compile these:
+
+```xml
+<Types>
+  <Idl file="legacy.idl"/>
+  <TypeMap topic="legacy/pose" type="legacy::Pose"/> <!-- only if the name of the type differs -->
+</Types>
+```
+
+`#include` and include guards are supported. For files that need more of the preprocessor use the
+output of `idlc -E`. Types without an extensibility annotation are final, as for `idlc`.
+
 ## Plugins
 
 Plugins are shared libraries with a C interface, [dds/router/plugin.h](src/core/include/dds/router/plugin.h),
@@ -106,8 +126,8 @@ static dds_router_verdict_t on_sample (void *state, dds_router_sample_t *sample)
 ```
 
 If a plugin works for any type it can have the router get the type from the other participants
-(`DDS_ROUTER_NEEDS_TYPE`). For participants that don't provide type information, a plugin can register
-the types (`dds_router_register_type`).
+(`DDS_ROUTER_NEEDS_TYPE`). For participants that don't provide type information, the types can
+come from an IDL file, or a plugin can register them (`dds_router_register_type`).
 
 ## Building
 

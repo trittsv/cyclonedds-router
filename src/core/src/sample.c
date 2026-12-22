@@ -181,7 +181,9 @@ static dds_return_t get_type (const struct dds_router_sample *sample, const dds_
     types->types[types->n++] = new_type;
   }
   *type = types->types[i];
-  return dds__router_type_matches (*type, sample->source->type_name, sample->source->type_info) ? DDS_RETCODE_OK : DDS_RETCODE_PRECONDITION_NOT_MET;
+  /* the type can have a different name if it is specified for the topic in the configuration */
+  const char *type_name = sample->source->type ? sample->source->type->desc->m_typename : sample->source->type_name;
+  return dds__router_type_matches (*type, type_name, sample->source->type_info) ? DDS_RETCODE_OK : DDS_RETCODE_PRECONDITION_NOT_MET;
 }
 
 dds_return_t dds_router_sample_get (dds_router_sample_t *sample, const dds_topic_descriptor_t *desc, const void **data)

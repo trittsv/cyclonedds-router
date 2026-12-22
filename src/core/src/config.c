@@ -67,6 +67,7 @@ enum element {
   ELEM_INCLUDE,
   ELEM_EXCLUDE,
   ELEM_PLUGINS,
+  ELEM_TYPES,
   ELEM_PROCESSORS,
   ELEM_PARAMS /* a plugin or a component, and everything in it */
 };
@@ -78,6 +79,9 @@ static const struct { enum element elem, parent; const char *name; } elements[] 
   { ELEM_CYCLONEDDS, ELEM_DOMAIN, "CycloneDDS" },
   { ELEM_PLUGINS, ELEM_ROOT, "Plugins" },
   { ELEM_PARAMS, ELEM_PLUGINS, "Plugin" },
+  { ELEM_TYPES, ELEM_ROOT, "Types" },
+  { ELEM_PARAMS, ELEM_TYPES, "Idl" },
+  { ELEM_PARAMS, ELEM_TYPES, "TypeMap" },
   { ELEM_PROCESSORS, ELEM_ROOT, "Processors" },
   { ELEM_ROUTES, ELEM_ROOT, "Routes" },
   { ELEM_ROUTE, ELEM_ROUTES, "Route" },
@@ -290,10 +294,11 @@ static int proc_elem_open (void *varg, uintptr_t parentinfo, uintptr_t *eleminfo
       p->has_topic = false;
       break;
     case ELEM_PARAMS:
-      open_params (p, (parent == ELEM_PLUGINS) ? &p->config->plugins : (parent == ELEM_PROCESSORS) ? &p->config->processor_elems : (parent == ELEM_PARAMS) ? NULL : &current_route (p)->components, name, line);
+      open_params (p, (parent == ELEM_PLUGINS) ? &p->config->plugins : (parent == ELEM_TYPES) ? &p->config->types : (parent == ELEM_PROCESSORS) ? &p->config->processor_elems : (parent == ELEM_PARAMS) ? NULL : &current_route (p)->components, name, line);
       break;
     case ELEM_ROOT:
     case ELEM_PLUGINS:
+    case ELEM_TYPES:
     case ELEM_PROCESSORS:
     case ELEM_DOMAINS:
     case ELEM_ROUTES:
@@ -490,7 +495,7 @@ static void proc_error (void *varg, const char *msg, int line)
 
 static uint32_t count_elements (const struct dds__router_config *config)
 {
-  return config->n_domains + config->n_routes + config->plugins.n + config->processor_elems.n;
+  return config->n_domains + config->n_routes + config->plugins.n + config->types.n + config->processor_elems.n;
 }
 
 static bool parse_source (struct parser *p, const char *source)
@@ -533,7 +538,7 @@ static bool parse_source (struct parser *p, const char *source)
   if (ok && count_elements (p->config) == n_before)
   {
     /* including an empty file, which the parser accepts */
-    DDS_ERROR ("%s: contains no domains, routes, processors or plugins\n", p->source);
+    DDS_ERROR ("%s: contains no domains, routes, processors, types or plugins\n", p->source);
     ok = false;
   }
   return ok;
@@ -729,6 +734,7 @@ void dds__router_config_fini (struct dds__router_config *config)
   }
   ddsrt_free (config->processors);
   free_components (&config->processor_elems);
+  free_components (&config->types);
   free_components (&config->plugins);
   memset (config, 0, sizeof (*config));
 }

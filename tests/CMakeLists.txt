@@ -16,6 +16,16 @@ idlc_generate(TARGET test_types FILES idl/TestTypes.idl)
 idlc_generate(TARGET test_fleet_types FILES "${PROJECT_SOURCE_DIR}/examples/aggregate_c/Fleet.idl")
 idlc_generate(TARGET test_types_no_type_info FILES idl/TestTypesNoTypeInfo.idl NO_TYPE_INFO)
 
+# The base directory gets resolved, so any symbolic links in the names of the files must be as well
+get_filename_component(idl_dir "${CMAKE_CURRENT_LIST_DIR}/idl" REALPATH)
+idlc_generate(TARGET test_idl_types
+  FILES
+    "${idl_dir}/TestIdl.idl"
+    "${idl_dir}/TestIdlKeylist.idl"
+    "${idl_dir}/include/Common.idl"
+    "${idl_dir}/include/More.idl"
+  BASE_DIR "${idl_dir}")
+
 add_library(test_common STATIC common/test_common.c common/test_common.h)
 target_include_directories(test_common PUBLIC "${CMAKE_CURRENT_LIST_DIR}/common")
 target_link_libraries(test_common PUBLIC
@@ -26,22 +36,25 @@ add_cunit_executable(cunit_router
   edge.c
   events.c
   harness.c
+  idl.c
   reader_cache.c
   router.c
   sertype.c
   type.c)
-target_link_libraries(cunit_router PRIVATE test_common router_objects)
+target_link_libraries(cunit_router PRIVATE test_common test_idl_types router_objects)
+target_compile_definitions(cunit_router PRIVATE "TEST_IDL_DIR=\"${CMAKE_CURRENT_LIST_DIR}/idl\"")
 
 # Uses the shared library, for the plugins to use the same one
 cyclonedds_router_add_plugin(test_plugin SOURCES plugins/test_plugin.c LINK test_types test_types_no_type_info)
 add_cunit_executable(cunit_plugin plugin.c)
 target_link_libraries(cunit_plugin PRIVATE test_common test_fleet_types router)
+target_compile_definitions(cunit_plugin PRIVATE "TEST_IDL_DIR=\"${CMAKE_CURRENT_LIST_DIR}/idl\"")
 add_dependencies(cunit_plugin router_fleet_summary router_size_limit router_std_processors router_std_transforms router_test_plugin)
 # These load the same library repeatedly. On macOS the address sanitizer doesn't notice that a library is
 # unloaded and then reports its global variables as duplicates.
 if(APPLE)
   set_tests_properties(
-    router_plugin_errors router_plugin_needs_type router_plugin_processor router_plugin_latest router_plugin_aggregate PROPERTIES ENVIRONMENT "ASAN_OPTIONS=detect_odr_violation=0")
+    router_plugin_errors router_plugin_needs_type router_plugin_needs_type_plugin router_plugin_needs_type_idl router_plugin_type_map router_plugin_processor router_plugin_latest router_plugin_aggregate PROPERTIES ENVIRONMENT "ASAN_OPTIONS=detect_odr_violation=0")
 endif()
 
 add_test(NAME tool_version COMMAND cyclonedds-router --version)

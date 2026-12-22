@@ -17,6 +17,7 @@
     <xs:complexType>
       <xs:choice minOccurs="1" maxOccurs="unbounded">
         <xs:element name="Plugins" type="plugins"/>
+        <xs:element name="Types" type="types"/>
         <xs:element name="Domains" type="domains"/>
         <xs:element name="Routes" type="routes"/>
         <xs:element name="Processors" type="processors"/>
@@ -40,6 +41,31 @@
         </xs:complexType>
       </xs:element>
     </xs:sequence>
+  </xs:complexType>
+
+  <xs:complexType name="types">
+    <xs:annotation><xs:documentation>Types for writers that don't provide type information. For all others the router gets the type from the participants in the source domain, a type specified here is only used for these if it is the same.</xs:documentation></xs:annotation>
+    <xs:choice minOccurs="0" maxOccurs="unbounded">
+      <xs:element name="Idl">
+        <xs:annotation><xs:documentation>IDL file, read when starting the router. Used for writers with the same type name.</xs:documentation></xs:annotation>
+        <xs:complexType>
+          <xs:attribute name="file" type="xs:string" use="required">
+            <xs:annotation><xs:documentation>Name of the file, relative to the one containing this element</xs:documentation></xs:annotation>
+          </xs:attribute>
+        </xs:complexType>
+      </xs:element>
+      <xs:element name="TypeMap">
+        <xs:annotation><xs:documentation>For topics where the name of the type differs from the one in the IDL file or plugin. The first match applies.</xs:documentation></xs:annotation>
+        <xs:complexType>
+          <xs:attribute name="topic" type="xs:string" use="required">
+            <xs:annotation><xs:documentation>Name of the topic in the source domain, * matches any number of characters and ? a single one</xs:documentation></xs:annotation>
+          </xs:attribute>
+          <xs:attribute name="type" type="xs:string" use="required">
+            <xs:annotation><xs:documentation>Name of the type including modules, e.g. module::Type</xs:documentation></xs:annotation>
+          </xs:attribute>
+        </xs:complexType>
+      </xs:element>
+    </xs:choice>
   </xs:complexType>
 
   <xs:complexType name="domains">

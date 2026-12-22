@@ -1,0 +1,25 @@
+// Copyright(c) 2026 Contributors to the Eclipse Foundation
+//
+// This program and the accompanying materials are made available under the
+// terms of the Eclipse Public License v. 2.0 which is available at
+// http://www.eclipse.org/legal/epl-2.0, or the Eclipse Distribution License
+// v. 1.0 which is available at
+// http://www.eclipse.org/org/documents/edl-v10.php.
+//
+// SPDX-License-Identifier: EPL-2.0 OR BSD-3-Clause
+
+#ifndef TEST_IDL_COMMON_IDL
+#define TEST_IDL_COMMON_IDL
+
+/* A directive in a comment does nothing:
+#include "nonexistent.idl"
+*/
+const string TEST_IDL_TEXT = "/*"; // neither does this start a comment
+
+module TestIdl {
+  enum Color { @value(1) RED, @value(5) GREEN };
+  @bit_bound(8) bitmask Flags { F0, @position(3) F3 };
+  @nested @final struct Point { double x, y; };
+};
+
+#endif /* TEST_IDL_COMMON_IDL */

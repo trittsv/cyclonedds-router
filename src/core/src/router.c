@@ -134,6 +134,8 @@ static dds_return_t create_entities (struct dds_router *r)
   for (uint32_t i = 0; i < r->config.n_domains; i++)
     if ((rc = create_domain (r, i)) != DDS_RETCODE_OK)
       return rc;
+  if (r->config.n_domains > 0 && (rc = dds__router_registry_create_types (r->registry, r->participants[0])) != DDS_RETCODE_OK)
+    return rc;
   for (uint32_t i = 0; i < r->config.n_routes; i++)
   {
     struct dds__router_config_route *route = &r->config.routes[i];
@@ -178,13 +180,15 @@ static void delete_entities (struct dds_router *r)
   }
 }
 
-/* Loads the plugins and checks the parameters of all components */
+/* Loads the plugins and types and checks the parameters of all components */
 static dds_return_t load_plugins (struct dds_router *r)
 {
   dds_return_t rc;
   for (uint32_t i = 0; i < r->config.plugins.n; i++)
     if ((rc = dds__router_registry_load (r->registry, r->config.plugins.elems[i])) != DDS_RETCODE_OK)
       return rc;
+  if ((rc = dds__router_registry_add_types (r->registry, r->config.types.n, r->config.types.elems)) != DDS_RETCODE_OK)
+    return rc;
   for (uint32_t i = 0; i < r->config.n_routes; i++)
   {
     const struct dds__router_config_route *route = &r->config.routes[i];

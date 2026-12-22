@@ -22,6 +22,8 @@
 #include "dds/ddsrt/log.h"
 #include "dds/ddsrt/string.h"
 
+#include "dds__router_config.h"
+#include "dds__router_idl.h"
 #include "dds__router_registry.h"
 #include "dds__router_type.h"
 
@@ -35,6 +37,19 @@ struct processor {
   struct dds_router_processor_ops ops;
 };
 
+/* Either from a plugin or from an IDL file */
+struct type {
+  const char *name;
+  const dds_topic_descriptor_t *desc; /* NULL if it is from an IDL file and hasn't been created yet */
+  dds_topic_descriptor_t *owned_desc;
+  const struct dds__router_idl_type *idl;
+};
+
+struct type_map {
+  const char *topic; /* pattern */
+  const char *type_name;
+};
+
 struct dds_router_registry {
   uint32_t n_libs;
   void **libs;
@@ -43,7 +58,11 @@ struct dds_router_registry {
   uint32_t n_processors;
   struct processor *processors;
   uint32_t n_types;
-  const dds_topic_descriptor_t **types;
+  struct type *types;
+  uint32_t n_type_maps;
+  struct type_map *type_maps;
+  uint32_t n_idl_files;
+  struct dds__router_idl_types **idl_files;
 };
 
 /*** shared libraries: Cyclone has functions for this, but doesn't export them ***/
@@ -124,7 +143,17 @@ void dds__router_registry_free (struct dds_router_registry *registry)
   for (uint32_t i = 0; i < registry->n_processors; i++)
     ddsrt_free (registry->processors[i].name);
   ddsrt_free (registry->processors);
+  for (uint32_t i = 0; i < registry->n_types; i++)
+    if (registry->types[i].owned_desc)
+      (void) dds_delete_topic_descriptor (registry->types[i].owned_desc);
   ddsrt_free (registry->types);
+  ddsrt_free (registry->type_maps);
+  for (uint32_t i = 0; i < registry->n_idl_files; i++)
+  {
+    dds__router_idl_types_fini (registry->idl_files[i]);
+    ddsrt_free (registry->idl_files[i]);
+  }
+  ddsrt_free (registry->idl_files);
   for (uint32_t i = 0; i < registry->n_libs; i++)
     lib_close (registry->libs[i]);
   ddsrt_free (registry->libs);
@@ -245,19 +274,41 @@ dds_return_t dds_router_register_processor (dds_router_registry_t *registry, con
   return DDS_RETCODE_OK;
 }
 
-const dds_topic_descriptor_t *dds__router_registry_find_type (const struct dds_router_registry *registry, const char *type_name)
+/*** types ***/
+
+static struct type *find_type (const struct dds_router_registry *registry, const char *name)
 {
   for (uint32_t i = 0; i < registry->n_types; i++)
-    if (strcmp (registry->types[i]->m_typename, type_name) == 0)
-      return registry->types[i];
+    if (strcmp (registry->types[i].name, name) == 0)
+      return &registry->types[i];
   return NULL;
+}
+
+static void add_type (struct dds_router_registry *registry, const struct type *type)
+{
+  registry->types = ddsrt_realloc (registry->types, (registry->n_types + 1) * sizeof (*registry->types));
+  registry->types[registry->n_types++] = *type;
+}
+
+const dds_topic_descriptor_t *dds__router_registry_find_type (const struct dds_router_registry *registry, const char *topic_name, const char *type_name)
+{
+  for (uint32_t i = 0; i < registry->n_type_maps; i++)
+  {
+    if (dds__router_match_pattern (registry->type_maps[i].topic, topic_name))
+    {
+      type_name = registry->type_maps[i].type_name;
+      break;
+    }
+  }
+  const struct type *type = find_type (registry, type_name);
+  return type ? type->desc : NULL;
 }
 
 dds_return_t dds_router_register_type (dds_router_registry_t *registry, const dds_topic_descriptor_t *desc)
 {
   if (registry == NULL || desc == NULL)
     return DDS_RETCODE_BAD_PARAMETER;
-  if (dds__router_registry_find_type (registry, desc->m_typename))
+  if (find_type (registry, desc->m_typename))
   {
     DDS_ERROR ("there already is a type with name \"%s\"\n", desc->m_typename);
     return DDS_RETCODE_PRECONDITION_NOT_MET;
@@ -269,7 +320,96 @@ dds_return_t dds_router_register_type (dds_router_registry_t *registry, const dd
     return DDS_RETCODE_BAD_PARAMETER;
   }
   dds__router_type_free (type);
-  registry->types = ddsrt_realloc (registry->types, (registry->n_types + 1) * sizeof (*registry->types));
-  registry->types[registry->n_types++] = desc;
+  add_type (registry, &(struct type) { .name = desc->m_typename, .desc = desc });
+  return DDS_RETCODE_OK;
+}
+
+static bool same_type (const struct type *a, const struct dds__router_idl_type *b)
+{
+  const unsigned char *type_info = a->idl ? a->idl->type_info : a->desc->type_information.data;
+  const uint32_t size = a->idl ? a->idl->type_info_size : a->desc->type_information.sz;
+  return size == b->type_info_size && memcmp (type_info, b->type_info, size) == 0;
+}
+
+static dds_return_t load_idl (struct dds_router_registry *registry, const struct dds_router_params *elem)
+{
+  dds_return_t rc;
+  if ((rc = dds_router_params_check (elem, "file", "")) != DDS_RETCODE_OK)
+    return rc;
+  const char *file = dds_router_params_attr (elem, "file");
+  if (file == NULL || *file == 0)
+    return dds_router_params_error (elem, "requires an attribute \"file\"");
+  struct dds__router_idl_types *types = ddsrt_malloc (sizeof (*types));
+  char *path = dds__router_idl_path (elem->source, file);
+  rc = dds__router_idl_load (types, path);
+  ddsrt_free (path);
+  if (rc != DDS_RETCODE_OK)
+  {
+    ddsrt_free (types);
+    return dds_router_params_error (elem, "invalid file. Only #include and include guards are supported of the preprocessor, for others use the output of \"idlc -E\".");
+  }
+  registry->idl_files = ddsrt_realloc (registry->idl_files, (registry->n_idl_files + 1) * sizeof (*registry->idl_files));
+  registry->idl_files[registry->n_idl_files++] = types;
+  for (uint32_t i = 0; i < types->n; i++)
+  {
+    /* files can include the same one */
+    const struct type *existing = find_type (registry, types->types[i].name);
+    if (existing == NULL)
+      add_type (registry, &(struct type) { .name = types->types[i].name, .idl = &types->types[i] });
+    else if (!same_type (existing, &types->types[i]))
+    {
+      char message[512];
+      (void) snprintf (message, sizeof (message), "there already is a different type with name \"%s\"", existing->name);
+      return dds_router_params_error (elem, message);
+    }
+  }
+  return DDS_RETCODE_OK;
+}
+
+static dds_return_t add_type_map (struct dds_router_registry *registry, const struct dds_router_params *elem)
+{
+  dds_return_t rc;
+  if ((rc = dds_router_params_check (elem, "topic type", "")) != DDS_RETCODE_OK)
+    return rc;
+  const struct type_map map = { .topic = dds_router_params_attr (elem, "topic"), .type_name = dds_router_params_attr (elem, "type") };
+  if (map.topic == NULL || *map.topic == 0 || map.type_name == NULL)
+    return dds_router_params_error (elem, "requires attributes \"topic\" and \"type\"");
+  if (find_type (registry, map.type_name) == NULL)
+  {
+    char message[512];
+    (void) snprintf (message, sizeof (message), "neither an IDL file nor a plugin contains type \"%s\"", map.type_name);
+    return dds_router_params_error (elem, message);
+  }
+  registry->type_maps = ddsrt_realloc (registry->type_maps, (registry->n_type_maps + 1) * sizeof (*registry->type_maps));
+  registry->type_maps[registry->n_type_maps++] = map;
+  return DDS_RETCODE_OK;
+}
+
+dds_return_t dds__router_registry_add_types (struct dds_router_registry *registry, uint32_t n, struct dds_router_params * const *elems)
+{
+  dds_return_t rc = DDS_RETCODE_OK;
+  for (uint32_t i = 0; rc == DDS_RETCODE_OK && i < n; i++)
+    if (strcmp (elems[i]->name, "Idl") == 0)
+      rc = load_idl (registry, elems[i]);
+  for (uint32_t i = 0; rc == DDS_RETCODE_OK && i < n; i++)
+    if (strcmp (elems[i]->name, "TypeMap") == 0)
+      rc = add_type_map (registry, elems[i]);
+  return rc;
+}
+
+dds_return_t dds__router_registry_create_types (struct dds_router_registry *registry, dds_entity_t participant)
+{
+  for (uint32_t i = 0; i < registry->n_types; i++)
+  {
+    struct type *type = &registry->types[i];
+    if (type->desc)
+      continue;
+    if ((type->owned_desc = dds__router_idl_create_descriptor (participant, type->idl)) == NULL)
+    {
+      DDS_ERROR ("type \"%s\" is not supported\n", type->name);
+      return DDS_RETCODE_UNSUPPORTED;
+    }
+    type->desc = type->owned_desc;
+  }
   return DDS_RETCODE_OK;
 }

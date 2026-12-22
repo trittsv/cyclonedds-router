@@ -29,6 +29,8 @@
 
 #define STD "<Plugin type=\"std_transforms\"/>"
 #define TEST "<Plugin type=\"test_plugin\"/>"
+#define TYPES(xml) "</Plugins><Types>" xml "</Types><Plugins>"
+#define IDL(name) "<Idl file=\"" TEST_IDL_DIR "/" name "\"/>"
 
 static char *create_config (const char *plugins, const char *routes)
 {
@@ -306,41 +308,77 @@ CU_Test (router_plugin, typed, .fini = test_fini, .timeout = 60)
 }
 
 /* If the type is needed nothing is forwarded without knowing it */
+enum type_source { TYPE_NONE, TYPE_PLUGIN, TYPE_IDL };
+
+static void test_needs_type (const char *plugins, enum type_source source)
+{
+  const dds_entity_t app1 = test_create_participant (1), app2 = test_create_participant (2);
+  dds_router_t *router = start_router (plugins, "<DropOdd/>");
+  for (size_t i = 0; i < test_types_count; i++)
+  {
+    const struct test_type *type = &test_types[i];
+    /* the plugin only has the types with a key */
+    const bool known = type->has_type_info || source == TYPE_IDL || (source == TYPE_PLUGIN && type->has_key);
+    const dds_entity_t wr = test_create_writer (app1, type, type->name, NULL);
+    const dds_entity_t rd = test_create_reader (app2, type, type->name, NULL);
+    if (known)
+    {
+      test_wait_matched (wr, 1);
+      test_wait_matched (rd, 1);
+    }
+    /* one at a time, because at first the reader may be a late joiner that only gets the last one */
+    for (int32_t value = 10; value <= 12; value++)
+    {
+      char expected[16];
+      (void) snprintf (expected, sizeof (expected), "%d=%d", type->has_key ? 1 : 0, (int) value);
+      write (type, wr, 1, value);
+      test_expect (rd, type, (known && value != 11) ? expected : "");
+    }
+    if (!known)
+    {
+      test_wait_matched (rd, 0);
+      test_wait_matched (wr, 0);
+    }
+  }
+  dds_router_delete (router);
+}
+
 CU_Test (router_plugin, needs_type, .fini = test_fini, .timeout = 60)
 {
-  for (int register_types = 0; register_types <= 1; register_types++)
-  {
-    if (register_types)
-      test_fini (); /* else the types would already be known */
-    const dds_entity_t app1 = test_create_participant (1), app2 = test_create_participant (2);
-    dds_router_t *router = start_router (register_types ? "<Plugin type=\"test_plugin\" mode=\"types\"/>" : TEST, "<DropOdd/>");
-    for (size_t i = 0; i < test_types_count; i++)
-    {
-      const struct test_type *type = &test_types[i];
-      const bool known = type->has_type_info || (register_types && type->has_key);
-      const dds_entity_t wr = test_create_writer (app1, type, type->name, NULL);
-      const dds_entity_t rd = test_create_reader (app2, type, type->name, NULL);
-      if (known)
-      {
-        test_wait_matched (wr, 1);
-        test_wait_matched (rd, 1);
-      }
-      /* one at a time, because at first the reader may be a late joiner that only gets the last one */
-      for (int32_t value = 10; value <= 12; value++)
-      {
-        char expected[16];
-        (void) snprintf (expected, sizeof (expected), "%d=%d", type->has_key ? 1 : 0, (int) value);
-        write (type, wr, 1, value);
-        test_expect (rd, type, (known && value != 11) ? expected : "");
-      }
-      if (!known)
-      {
-        test_wait_matched (rd, 0);
-        test_wait_matched (wr, 0);
-      }
-    }
-    dds_router_delete (router);
-  }
+  test_needs_type (TEST, TYPE_NONE);
+}
+
+CU_Test (router_plugin, needs_type_plugin, .fini = test_fini, .timeout = 60)
+{
+  test_needs_type ("<Plugin type=\"test_plugin\" mode=\"types\"/>", TYPE_PLUGIN);
+}
+
+CU_Test (router_plugin, needs_type_idl, .fini = test_fini, .timeout = 60)
+{
+  test_needs_type (TEST TYPES (IDL ("TestTypes.idl") IDL ("TestTypesNoTypeInfo.idl")), TYPE_IDL);
+}
+
+/* The name of the type differs from the one in the IDL file */
+CU_Test (router_plugin, type_map, .fini = test_fini, .timeout = 60)
+{
+  struct test_type type = test_types[5];
+  CU_ASSERT_STREQ_FATAL (type.name, "RouterTestNoTypeInfo::LongKey");
+  dds_topic_descriptor_t desc = *type.desc;
+  desc.m_typename = "Other::LongKey";
+  type.desc = &desc;
+  const dds_entity_t app1 = test_create_participant (1), app2 = test_create_participant (2);
+  dds_router_t *router = start_router (TEST TYPES (
+    "<TypeMap topic=\"mapped*\" type=\"RouterTestNoTypeInfo::LongKey\"/><TypeMap topic=\"*\" type=\"RouterTestNoTypeInfo::Keyless\"/>"
+    IDL ("TestTypesNoTypeInfo.idl")), "<AddOne/>");
+  const dds_entity_t wr = test_create_writer (app1, &type, "mapped/topic", NULL), wr_other = test_create_writer (app1, &type, "other", NULL);
+  const dds_entity_t rd = test_create_reader (app2, &type, "mapped/topic", NULL), rd_other = test_create_reader (app2, &type, "other", NULL);
+  test_wait_matched (rd, 1);
+  test_wait_matched (rd_other, 1);
+  write (&type, wr, 1, 10);
+  write (&type, wr_other, 1, 10);
+  test_expect (rd, &type, "1=11");
+  test_expect (rd_other, &type, ""); /* a type that can't be right is not used */
+  dds_router_delete (router);
 }
 
 static void apply (const struct test_type *type, dds_return_t (*operation) (dds_entity_t wr, const void *data), dds_entity_t wr, uint32_t key, int32_t value)
@@ -570,6 +608,12 @@ CU_Test (router_plugin, errors, .init = keep_plugins_loaded)
     { "<Plugin type=\"test_plugin\" mode=\"refuse\"/>", ROUTE (""), "plugin \"test_plugin\" failed" },
     { "<Plugin type=\"test_plugin\" mode=\"unknown_flag\"/>", ROUTE (""), "requires a newer version of the router" },
     { "<Plugin type=\"test_plugin\" mode=\"duplicate_type\"/>", ROUTE (""), "there already is a type with name \"RouterTest::Keyed\"" },
+    { TYPES ("<Idl/>"), ROUTE (""), "Idl: requires an attribute \"file\"" },
+    { TYPES ("<Idl file=\"nonexistent.idl\"/>"), ROUTE (""), "Idl: invalid file" },
+    { TYPES ("<Idl file=\"nonexistent.idl\"/>"), ROUTE (""), "nonexistent.idl: can't find file" },
+    { TYPES ("<TypeMap topic=\"t\"/>"), ROUTE (""), "TypeMap: requires attributes" },
+    { TYPES (IDL ("TestTypes.idl") "<TypeMap topic=\"t\" type=\"X\"/>"), ROUTE (""), "contains type \"X\"" },
+    { "<Plugin type=\"test_plugin\" mode=\"types\"/>" TYPES (IDL ("TestTypesNoTypeInfo.idl")), ROUTE (""), "there already is a different type with name \"RouterTestNoTypeInfo::Keyed\"" },
     { STD STD, ROUTE (""), "there already is a component with name \"TopicRename\"" },
     { "<Plugin type=\"std_transforms\" foo=\"1\"/>", ROUTE (""), "unknown attribute \"foo\"" },
     { STD, MESH ("<TopicRename prefix=\"x\"/>"), "TopicRename: not allowed in a mesh" },

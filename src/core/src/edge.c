@@ -234,11 +234,14 @@ static struct dds__router_type *get_type (const struct dds__router_edge *e, cons
   struct dds__router_type *type = NULL;
   if (group->type_info)
     type = dds__router_type_lookup (e->config.source, group->type_info, request);
-  else if (e->config.registry)
+  if (type == NULL && e->config.registry)
   {
-    const dds_topic_descriptor_t *desc = dds__router_registry_find_type (e->config.registry, group->type_name);
-    if (desc)
-      type = dds__router_type_new (desc);
+    const dds_topic_descriptor_t *desc = dds__router_registry_find_type (e->config.registry, group->topic_name, group->type_name);
+    if (desc && (type = dds__router_type_new (desc)) != NULL && group->type_info && !dds__router_type_matches (type, group->type_name, group->type_info))
+    {
+      dds__router_type_free (type);
+      type = NULL;
+    }
   }
   if (type && (type->desc->m_nkeys > 0) != group->has_key)
   {
@@ -281,7 +284,7 @@ static void add_waiting (struct dds__router_edge *e, struct dds__router_writer_g
   else
   {
     /* it won't change while the writers exist */
-    DDS_ERROR ("%s: can't forward topic %s: type %s is needed, but there is no type information for it and no plugin provides it\n", e->config.name, group->topic_name, group->type_name);
+    DDS_ERROR ("%s: can't forward topic %s: type %s is needed, but there is no type information for it and neither a plugin nor an IDL file provides it\n", e->config.name, group->topic_name, group->type_name);
     w->t_request = w->t_timeout = DDS_NEVER;
   }
   ddsrt_mutex_lock (&e->lock);

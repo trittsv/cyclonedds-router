@@ -86,6 +86,7 @@ struct dds__router_config_processor {
 
 struct dds__router_config {
   struct dds__router_components plugins;
+  struct dds__router_components types; /* "Idl" and "TypeMap" */
   struct dds__router_components processor_elems;
   uint32_t n_domains;
   struct dds__router_config_domain *domains;
