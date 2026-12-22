@@ -53,7 +53,7 @@ Der Router selbst bleibt dabei klein. Er ist ein Host für Routen und Plugins. A
 
 ```
  ┌──────────────────────────── cyclonedds-router (Kern) ────────────────────────────┐
- │  Config ─▶ Domains ─▶ Discovery ─▶ Bridges ─▶ Reader-Cache ─▶ Kanten-Queues      │
+ │  Config ─▶ Domains ─▶ Discovery ─▶ Bridges (je Kante: Reader-Cache, Worker)      │
  │                                     │                          │                  │
  │                               Type Resolver              Pipeline-Host ◀── Plugin-Loader
  │                                                          (Transforms, Processors) │
@@ -79,7 +79,7 @@ Der Router selbst bleibt dabei klein. Er ist ein Host für Routen und Plugins. A
 | Reader-Cache | Eigener Reader History Cache: FIFO aller Operationen mit Statusbits, Writer-GUID und Quell-Zeitstempel. Auch der Verlust eines Writers ist ein Eintrag |
 | Opaque-Sertype | Ein einziger Sertype für alle Bridges. Ohne Typ reicht er Bytes durch, mit Typ liefert er zusätzlich die Key-Funktionen |
 | Type Resolver | Typ der Quelle über Cyclone auflösen, vom Nutzer bereitgestellte Typen zuordnen |
-| Pipeline-Host | Kanten-Queues mit Worker, Transforms der Reihe nach ausführen, Processors versorgen |
+| Pipeline-Host | Im Worker jeder Kante die Transforms der Reihe nach ausführen, Processors versorgen |
 | Plugin-Loader | Laden nach dem PSMX-Muster von Cyclone (eigene dünne Kapselung, solange Cyclone `ddsrt_dlopen` nicht exportiert), Registry, ABI-Prüfung |
 | Statistik-Zähler | Zähler pro Kante und Komponente. Ausgegeben werden sie vom Admin-Plugin |
 
@@ -171,7 +171,7 @@ Die Einstufung „korrekt“ gilt erst, wenn die Abnahmetests aus Abschnitt 13 f
 
 ### 6.2 Bridges: Reader und gespiegelte Writer
 
-- **Reader:** einer pro (Quelldomain, Topic, Typ, Partition-Set, QoS-Gruppe). Er wird von allen Kanten dieser Quelle gemeinsam genutzt (Fan-out). Serdata wird über einen Referenzzähler geteilt.
+- **Reader:** einer pro Kante und (Quelldomain, Topic, Typ, Partition-Set, QoS-Gruppe). Die Kanten einer Quelle teilen sich nichts, was der Router verwalten müsste. Die empfangenen Samples teilt Cyclone zwischen den Readern, sie werden nicht kopiert. Eine Quelle sieht dafür pro Kante einen Reader und bekommt von jedem eigene Bestätigungen. Historische Daten beim Matchen erhält jeder Reader einzeln.
 - **Writer:** **einer pro Quell-Writer und Kante**, der den Quell-Writer spiegelt. Er übernimmt dessen QoS (danach wirken Overrides aus Plugins), auch Ownership-Strength und `WRITER_DATA_LIFECYCLE`. Verschwindet der Quell-Writer, wird der Spiegel gelöscht. Unregister bzw. Dispose der Instanzen erledigt dann Cyclone. Das kostet mehr Entities, erspart aber jede eigene Logik für Lebenszyklus, Liveliness und Ownership.
 - **Quellzuordnung:** Jedes Sample trägt die Writer-GUID seiner Quelle und geht an genau deren Spiegel. Matchen mehrere Router-Reader dieselbe Publikation (überlappende Partitionen, Wildcards), nimmt die Bridge nur die Kopie über den zugewiesenen Reader an.
 - **QoS des Quell-Writers:** Der Reader-Cache erfährt nur die Identität des Writers. Partition und QoS liest die Bridge aus `DCPSPublication`. Cyclone trägt einen Writer dort ein, bevor es ihn mit Readern matcht, also sind sie immer vor seinen Daten da. Sie bleiben lesbar, bis die Bridge alle Daten des Writers verarbeitet hat, auch wenn er schon weg ist. Fehlen sie dennoch, wird das Sample verworfen und gezählt, nie der Default-Partition zugeordnet.
@@ -179,13 +179,14 @@ Die Einstufung „korrekt“ gilt erst, wenn die Abnahmetests aus Abschnitt 13 f
 - **Liveliness:** Bei manueller Liveliness erneuert die Bridge die des Spiegels, solange die Quelle lebt. Eine Erneuerung ohne Daten sieht der Router an der Quelle nicht, nur deren Ausbleiben.
 - **Verschwundener Quell-Writer:** Das Löschen des Spiegels wird als Ereignis hinter die noch wartenden Samples dieses Writers in die Queue gestellt. Sonst würde ein altes Sample eine schon abgemeldete Instanz wieder anlegen. Kommt der Writer zurück, bekommt er einen neuen Spiegel, ebenfalls in dieser Reihenfolge. Das gilt auch, wenn er nur seine Liveliness verloren hatte. Dann hat er weiterhin dieselbe GUID.
 - **Fan-in:** Würden Spiegel aus verschiedenen Quelldomains im selben Ziel-Topic und derselben Ziel-Partition landen, teilen sie sich die DDS-Instanzen: Eine Instanz hängt an Topic und Key, nicht am Writer. Das ist nur erlaubt, wenn die Route `instances="shared"` setzt. Ohne diese Angabe verweigert der Kern die zweite Bridge mit einer Fehlermeldung. Trennen lassen sich die Quellen über die Konfiguration, z. B. mit `${source.name}` in Topic oder Partition. Eine Key-Umschreibung gibt es nicht.
-- **Loop-Schutz:** Alle Router-Endpoints einer Domain gehören zum selben Participant, und alle Router-Reader nutzen `DDS_IGNORELOCAL_PARTICIPANT`. Damit matchen sie die eigenen Writer nicht, und es braucht keine Prüfung pro Sample.
+- **Loop-Schutz:** Alle Router-Endpoints einer Domain gehören zum selben Participant, und alle Router-Reader nutzen `DDS_IGNORELOCAL_PARTICIPANT`. Damit matchen sie die eigenen Writer nicht, und es braucht keine Prüfung pro Sample. Folge: Was der Router in eine Domain hineinschreibt, leitet er von dort nicht weiter. Bei 3 → 4,5 und 4,5 → 9 kommen Daten aus 3 nicht in 9 an, dafür braucht es zusätzlich 3 → 9.
 - **Zeitstempel:** Der Quell-Zeitstempel bleibt erhalten, damit `DESTINATION_ORDER BY_SOURCE` am Ziel funktioniert.
 
-### 6.3 Kanten-Queues und Threading
+### 6.3 Puffer und Threading
 
-- **Jede Kante hat eine begrenzte Queue und einen Worker.** Eine langsame Zieldomain blockiert damit nie andere Kanten. Strategie bei Überlauf: `drop-oldest` (Standard), `drop-newest` oder `block`. `block` ist nur erlaubt, wenn die Quelle eine einzige Kante hat. Drops werden gezählt.
-- **Der Reader-Cache nimmt immer an.** Lehnt er ein Sample ab, stellt Cyclone es je nach internem Pfad endlos erneut zu oder verliert es ohne Meldung. Ist der Eingangspuffer voll, entscheidet deshalb der Cache selbst nach seiner Strategie (`drop-oldest` oder `drop-newest`) und zählt die Verluste getrennt von denen der Kanten. Verlorene Writer verwirft er nie, sonst bliebe ihr Spiegel für immer bestehen. `drop-oldest` ist der Standard, weil die letzte Operation jeder Instanz als letzte verdrängt wird.
+- **Jede Kante hat einen begrenzten Puffer und einen Worker.** Der Puffer ist der Reader-Cache der Kante, eine zweite Queue gibt es nicht. Eine langsame oder blockierte Zieldomain hält damit nie andere Kanten auf. Strategie bei Überlauf: `drop-oldest` (Standard) oder `drop-newest`. Drops werden gezählt.
+- **Kein `block`:** Dafür müsste der Router Cyclones Empfangs-Thread anhalten, und das träfe alle Topics der Quelldomain.
+- **Der Reader-Cache nimmt immer an.** Lehnt er ein Sample ab, stellt Cyclone es je nach internem Pfad endlos erneut zu oder verliert es ohne Meldung. Ist der Eingangspuffer voll, entscheidet deshalb der Cache selbst nach seiner Strategie und zählt die Verluste. Verlorene Writer verwirft er nie, sonst bliebe ihr Spiegel für immer bestehen. `drop-oldest` ist der Standard, weil die letzte Operation jeder Instanz als letzte verdrängt wird.
 - **Zuverlässige Quellen werden dadurch nicht gebremst.** Ist der Router dauerhaft zu langsam, gehen Samples verloren, auch bei `RELIABLE` mit `KEEP_ALL`. Das ist am Zähler sichtbar.
 - **Komponenten-Instanzen gehören zu genau einer Kante** und werden nur von deren Worker aufgerufen. Plugins brauchen deshalb keine eigene Synchronisierung, und es gibt kein Sessions- oder Thread-Pool-Konzept.
 - **Processors** haben einen eigenen Worker pro Instanz. Ihre Callbacks laufen nie gleichzeitig.
@@ -482,7 +483,7 @@ cyclonedds-router/
   - Opaque-Sertype (mit und ohne Key-Funktionen eines Typs)
   - ein Participant pro Domain mit `ignorelocal`
   - gespiegelter Writer pro Quell-Writer, Weiterleitung über `dds_forwardcdr`
-  - Queue und Worker pro Kante
+  - Puffer und Worker pro Kante
 - Abnahme: Die Tests T1 bis T4 aus Abschnitt 13 müssen grün sein.
 - Ergebnis: Statusbits, Sample-Modell und Pufferverhalten sind festgelegt, und die Zahl der Entities bei der Spiegelung pro Writer ist gemessen. Erst danach werden Sample-API und ABI festgeschrieben.
 - Parallel: Die Beiträge aus Abschnitt 10 mit dem Cyclone-Projekt abstimmen.
@@ -539,6 +540,7 @@ Die Tests stammen überwiegend aus dem [Review](architecture-review.md) und lauf
 | TypeInformation am Ziel | Der Opaque-Sertype veröffentlicht noch keine TypeInformation. Ziel-Reader matchen über den Typnamen, mit `force_type_validation` gar nicht. Zu klären beim Type Resolver: die TypeInformation der Quelle weitergeben |
 | QoS-Änderungen der Quelle | Ändert ein Quell-Writer seine QoS zur Laufzeit (z. B. Ownership-Strength), behält der Spiegel die alte. Zu klären: übernehmen oder Spiegel neu anlegen |
 | Blockieren beim Löschen | Bestätigt ein Ziel-Reader nicht, blockiert das Löschen jedes Spiegels den Worker bis zur Linger-Zeit (Standard 1 s). Bei vielen gleichzeitig verschwindenden Writern summiert sich das |
+| Beenden bei blockiertem Ziel | Hängt der Worker in einem Schreibaufruf, wartet das Beenden bis zur `max_blocking_time` der Quelle, die der Spiegel übernimmt. Zu klären, ob der Router sie begrenzen soll |
 | Restliche Lebensdauer | Der Reader-Cache verwirft Samples mit abgelaufenem `LIFESPAN`. Beim Ziel-Writer beginnt sie aber neu zu laufen. Zu klären, ob die Zeit im Router abgezogen werden soll |
 | Dispose bei Feldfiltern | Ein Dispose enthält nur den Key, ein Filter auf andere Felder kann ihn nicht auswerten. Es braucht pro Kante eine Regel, z. B. ihn weiterzuleiten, wenn die Instanz vorher durchgelassen wurde. Zu klären vor `std-filter` und dem Split nach Feldern |
 | Keyhash bei Verschlüsselung | Verlangt DDS Security einen MD5-Keyhash, ist der des Opaque-Sertypes stabil, aber nicht der spezifizierte. Ohne Typ ist nicht bekannt, ob er schon ein Hash ist |

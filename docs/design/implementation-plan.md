@@ -61,7 +61,7 @@ Ziel: Das riskanteste Stück zuerst klären, bevor eine öffentliche API festgel
 | 1.1 Reader-Cache | `ddsi_rhc_ops` (store, unregister_wr, relinquish_ownership, free, get_state) und die nötigen `dds_rhc_ops`. FIFO mit Statusbits, Writer-GUID, Zeitstempel. Begrenzter Puffer mit Strategie bei Überlauf, nimmt gegenüber Cyclone immer an. Verlust eines Writers als Ereignis in derselben Reihenfolge wie Daten. | T1 und T2 am Eingang | L |
 | 1.2 Opaque-Sertype | `ddsi_sertype_ops` und `ddsi_serdata_ops`: Payload durchreichen, Key aus Keyhash (falls vorhanden), optional die Key-Funktionen eines Typ-Deskriptors | T2 mit und ohne Keyhash, mit und ohne Typ | L |
 | 1.3 Minimale Bridge | Ein Participant pro Domain, Reader mit `DDS_IGNORELOCAL_PARTICIPANT`, ein gespiegelter Writer pro Quell-Writer (QoS übernehmen), Weiterleitung per `dds_forwardcdr`, Spiegel löschen, wenn das Verlust-Ereignis in der Queue an der Reihe ist. QoS des Quell-Writers aus `DCPSPublication`. `TRANSIENT_LOCAL` ohne Identität ablehnen | T1 Ende-zu-Ende, T3, T10 | M |
-| 1.4 Queue und Worker pro Kante | Begrenzte Queue, ein Worker-Thread (`ddsrt`), `drop-oldest`, `drop-newest`, `block` | T4 | M |
+| 1.4 Puffer und Worker pro Kante | Eine Bridge pro Kante mit eigenem Reader-Cache und Thread, `drop-oldest`, `drop-newest` | T4 | M |
 | 1.5 Messungen | Zahl der Entities und Speicher bei der Spiegelung pro Writer (z. B. 10, 100, 1000 Quell-Writer), Durchsatz und Latenz auf einer Kante | Zahlen im Spike-Bericht | S |
 | 1.6 Spike-Bericht | `docs/design/spike-report.md`: Ergebnisse, Messungen, Entscheidungen, nötige Änderungen an der Architektur | Bericht liegt vor | S |
 
@@ -88,6 +88,13 @@ Ziel: Das riskanteste Stück zuerst klären, bevor eine öffentliche API festgel
 - **Kein eigener Schutz vor Schleifen nötig:** `DDS_IGNORELOCAL_PARTICIPANT` genügt, geprüft mit drei Domains und Bridges zwischen allen Paaren.
 - **Ohne Keyhash und Typ:** Volatile Writer werden mit `KEEP_ALL` gespiegelt, `TRANSIENT_LOCAL` wird abgelehnt und gezählt.
 - **Anhalten:** Die Bridge lässt sich stoppen und wieder starten. Sie empfängt weiter und holt danach auf, solange der Puffer reicht.
+
+**Stand AP 1.4:** Die geplante Queue pro Kante entfällt. Mehrere Bridges auf derselben Quelle leisten dasselbe ohne zusätzlichen Code. T4 ist grün. Ergebnisse:
+
+- **Fan-out ohne Verteiler:** Cyclone übergibt allen Readern dasselbe Sample, geprüft über den Zeiger. Kosten sind ein Reader und dessen Bestätigungen pro Kante, das misst AP 1.5.
+- **Blockiertes Ziel:** Die andere Kante bekommt alle Samples in Reihenfolge. Die blockierte hält ihre Puffergrenze exakt ein, und jedes Sample ist als geschrieben, verworfen oder wartend gezählt.
+- **`block` gestrichen:** Es müsste Cyclones Empfangs-Thread anhalten.
+- **n:m:** Fan-out und Fan-in geprüft mit 3 → 4,5 und 4,5 → 9. Weitergeleitete Daten laufen nicht über eine Zwischendomain weiter (Architektur 6.2).
 
 ### Gate G1
 
