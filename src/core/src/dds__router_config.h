@@ -16,6 +16,7 @@
 
 #include "dds/dds.h"
 
+#include "dds__router_params.h"
 #include "dds__router_reader_cache.h"
 
 #if defined (__cplusplus)
@@ -31,6 +32,12 @@ struct dds__router_config_domain {
 struct dds__router_strings {
   uint32_t n;
   char **strs;
+};
+
+/* Elements that are up to plugins */
+struct dds__router_components {
+  uint32_t n;
+  struct dds_router_params **elems;
 };
 
 struct dds__router_indices {
@@ -49,9 +56,11 @@ struct dds__router_config_route {
   struct dds__router_strings exclude;
   uint32_t queue; /* maximum number of samples, for each topic */
   enum dds__router_overflow overflow;
+  struct dds__router_components components; /* in the order of processing */
 };
 
 struct dds__router_config {
+  struct dds__router_components plugins;
   uint32_t n_domains;
   struct dds__router_config_domain *domains;
   uint32_t n_routes;

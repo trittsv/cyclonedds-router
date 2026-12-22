@@ -41,6 +41,7 @@ struct dds__router_edge_config {
   /* Returns whether to forward a topic, called by the thread of the edge */
   bool (*accept_topic) (void *arg, const char *topic_name);
   void *accept_topic_arg;
+  const struct dds__router_pipeline *pipeline; /* transforms, NULL if none. Must not be used by another edge. */
   bool no_keyhash;      /* see dds__router_bridge_config */
   uint32_t max_samples; /* for each bridge */
   enum dds__router_overflow overflow;

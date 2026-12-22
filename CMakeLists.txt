@@ -75,6 +75,7 @@ set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/lib")
 
 include(CMakePackageConfigHelpers)
 include(GNUInstallDirs)
+include(RouterPlugin)
 
 # Installations are relocatable: people download a prebuilt router and unpack it anywhere. The
 # link path is for finding a Cyclone DDS that is installed elsewhere.
@@ -93,6 +94,7 @@ endif()
 
 add_subdirectory(src)
 if(BUILD_TESTING)
+  add_subdirectory(examples/plugin_c)
   add_subdirectory(tests)
 endif()
 
@@ -116,6 +118,7 @@ install(
   FILES
     "${CMAKE_CURRENT_BINARY_DIR}/${PROJECT_NAME}Config.cmake"
     "${CMAKE_CURRENT_BINARY_DIR}/${PROJECT_NAME}ConfigVersion.cmake"
+    cmake/Modules/RouterPlugin.cmake
   DESTINATION "${CMAKE_INSTALL_CMAKEDIR}" COMPONENT dev)
 install(
   EXPORT "${PROJECT_NAME}"

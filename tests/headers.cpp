@@ -8,6 +8,7 @@
 //
 // SPDX-License-Identifier: EPL-2.0 OR BSD-3-Clause
 
+#include "dds/router/plugin.h"
 #include "dds/router/router.h"
 
 const char *test_headers_cxx ();

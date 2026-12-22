@@ -543,6 +543,15 @@ bool dds__router_serdata_has_payload (const struct ddsi_serdata *serdata)
   return ((const struct opaque_serdata *) serdata)->payload != NULL;
 }
 
+/* Takes over the reference to the payload */
+static struct ddsi_serdata *serdata_derive (const struct ddsi_sertype *sertype, const struct opaque_serdata *src, struct payload *payload)
+{
+  struct opaque_serdata *dst = serdata_new (sertype, src->c.kind, src->identity, &src->keyhash, payload);
+  dst->c.statusinfo = src->c.statusinfo;
+  dst->c.timestamp = src->c.timestamp;
+  return &dst->c;
+}
+
 struct ddsi_serdata *dds__router_serdata_convert (const struct ddsi_sertype *sertype, const struct ddsi_serdata *serdata)
 {
   const struct opaque_serdata *src = (const struct opaque_serdata *) serdata;
@@ -550,8 +559,23 @@ struct ddsi_serdata *dds__router_serdata_convert (const struct ddsi_sertype *ser
   assert (sertype->has_key == (src->identity != DDS__ROUTER_IDENTITY_KEYLESS));
   if (src->payload == NULL)
     return NULL;
-  struct opaque_serdata *dst = serdata_new (sertype, src->c.kind, src->identity, &src->keyhash, payload_ref (src->payload));
-  dst->c.statusinfo = src->c.statusinfo;
-  dst->c.timestamp = src->c.timestamp;
-  return &dst->c;
+  return serdata_derive (sertype, src, payload_ref (src->payload));
+}
+
+const void *dds__router_serdata_payload (const struct ddsi_serdata *serdata, size_t *size)
+{
+  assert (dds__router_serdata_has_payload (serdata));
+  const struct payload *payload = ((const struct opaque_serdata *) serdata)->payload;
+  *size = payload->size;
+  return payload->data;
+}
+
+struct ddsi_serdata *dds__router_serdata_with_payload (const struct ddsi_serdata *serdata, const void *data, size_t size)
+{
+  assert (serdata->ops == &opaque_serdata_ops);
+  struct payload *payload = payload_new (size);
+  if (payload == NULL)
+    return NULL;
+  memcpy (payload->data, data, size);
+  return serdata_derive (serdata->type, (const struct opaque_serdata *) serdata, payload);
 }

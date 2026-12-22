@@ -16,7 +16,10 @@ add_library(router_objects OBJECT
   src/bridge.c
   src/config.c
   src/edge.c
+  src/params.c
+  src/pipeline.c
   src/reader_cache.c
+  src/registry.c
   src/router.c
   src/sertype.c)
 set_target_properties(router_objects PROPERTIES
@@ -38,18 +41,24 @@ target_include_directories(router_objects
     "${CMAKE_CURRENT_LIST_DIR}/include"
     "${CMAKE_CURRENT_BINARY_DIR}/include"
     "${CMAKE_CURRENT_LIST_DIR}/src")
-target_link_libraries(router_objects PUBLIC CycloneDDS::ddsc)
+target_link_libraries(router_objects PUBLIC CycloneDDS::ddsc ${CMAKE_DL_LIBS})
 target_include_directories(router
   PUBLIC
     "$<BUILD_INTERFACE:${CMAKE_CURRENT_LIST_DIR}/include>"
     "$<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}/include>"
     "$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>")
-target_link_libraries(router PUBLIC CycloneDDS::ddsc)
+target_link_libraries(router PUBLIC CycloneDDS::ddsc PRIVATE ${CMAKE_DL_LIBS})
 set_target_properties(router PROPERTIES
   OUTPUT_NAME "cyclonedds-router"
   LINKER_LANGUAGE C
   VERSION ${PROJECT_VERSION}
   SOVERSION ${PROJECT_VERSION_MAJOR})
+# For finding plugins next to the library, when installed CMAKE_INSTALL_RPATH takes care of it
+if(APPLE)
+  set_target_properties(router PROPERTIES BUILD_RPATH "@loader_path")
+elseif(UNIX)
+  set_target_properties(router PROPERTIES BUILD_RPATH "\$ORIGIN")
+endif()
 if(WIN32)
   # the executable has the same name, avoid both writing cyclonedds-router.pdb
   set_target_properties(router PROPERTIES PDB_NAME "cyclonedds-router-core")

@@ -47,6 +47,8 @@ struct parser {
   struct route_refs *refs; /* same indices as config->routes */
   const char *source;
   struct capture capture;
+  struct dds_router_params **params; /* stack of open elements that are up to plugins */
+  uint32_t params_depth;
   bool error; /* the parser reported an error */
   /* attributes of the current element, needed for reporting missing ones */
   bool has_id;
@@ -63,7 +65,9 @@ enum element {
   ELEM_ROUTE,
   ELEM_MESH,
   ELEM_INCLUDE,
-  ELEM_EXCLUDE
+  ELEM_EXCLUDE,
+  ELEM_PLUGINS,
+  ELEM_PARAMS /* a plugin or a component, and everything in it */
 };
 
 static const struct { enum element elem, parent; const char *name; } elements[] = {
@@ -71,6 +75,8 @@ static const struct { enum element elem, parent; const char *name; } elements[] 
   { ELEM_DOMAINS, ELEM_ROOT, "Domains" },
   { ELEM_DOMAIN, ELEM_DOMAINS, "Domain" },
   { ELEM_CYCLONEDDS, ELEM_DOMAIN, "CycloneDDS" },
+  { ELEM_PLUGINS, ELEM_ROOT, "Plugins" },
+  { ELEM_PARAMS, ELEM_PLUGINS, "Plugin" },
   { ELEM_ROUTES, ELEM_ROOT, "Routes" },
   { ELEM_ROUTE, ELEM_ROUTES, "Route" },
   { ELEM_MESH, ELEM_ROUTES, "Mesh" },
@@ -174,6 +180,26 @@ static void capture_fini (struct capture *c)
   memset (c, 0, sizeof (*c));
 }
 
+/*** elements for plugins ***/
+
+static void add_component (struct dds__router_components *components, struct dds_router_params *elem)
+{
+  components->elems = ddsrt_realloc (components->elems, (components->n + 1) * sizeof (*components->elems));
+  components->elems[components->n++] = elem;
+}
+
+/* "components" is where to add it if it is the outermost one */
+static void open_params (struct parser *p, struct dds__router_components *components, const char *name, int line)
+{
+  struct dds_router_params *elem = dds__router_params_new (name, p->source, line);
+  if (p->params_depth == 0)
+    add_component (components, elem);
+  else
+    dds__router_params_add_child (p->params[p->params_depth - 1], elem);
+  p->params = ddsrt_realloc (p->params, (p->params_depth + 1) * sizeof (*p->params));
+  p->params[p->params_depth++] = elem;
+}
+
 /*** parser callbacks ***/
 
 static struct dds__router_config_domain *current_domain (const struct parser *p)
@@ -234,6 +260,9 @@ static int proc_elem_open (void *varg, uintptr_t parentinfo, uintptr_t *eleminfo
   for (size_t i = 0; elem == ELEM_NONE && i < sizeof (elements) / sizeof (elements[0]); i++)
     if (elements[i].parent == parent && strcmp (elements[i].name, name) == 0)
       elem = elements[i].elem;
+  /* anything unknown in a route has to be a component */
+  if (elem == ELEM_NONE && (parent == ELEM_ROUTE || parent == ELEM_MESH || parent == ELEM_PARAMS))
+    elem = ELEM_PARAMS;
   *eleminfo = (uintptr_t) elem;
   switch (elem)
   {
@@ -258,7 +287,11 @@ static int proc_elem_open (void *varg, uintptr_t parentinfo, uintptr_t *eleminfo
     case ELEM_EXCLUDE:
       p->has_topic = false;
       break;
+    case ELEM_PARAMS:
+      open_params (p, (parent == ELEM_PLUGINS) ? &p->config->plugins : (parent == ELEM_PARAMS) ? NULL : &current_route (p)->components, name, line);
+      break;
     case ELEM_ROOT:
+    case ELEM_PLUGINS:
     case ELEM_DOMAINS:
     case ELEM_ROUTES:
       break;
@@ -288,6 +321,15 @@ static int proc_attr (void *varg, uintptr_t eleminfo, const char *name, const ch
   }
   if (elem == ELEM_ROOT && (strncmp (name, "xmlns", 5) == 0 || strcmp (name, "xsi:schemaLocation") == 0))
     return 0;
+
+  if (elem == ELEM_PARAMS)
+  {
+    char *expanded = dds__router_expand_env (raw_value);
+    if (expanded == NULL)
+      return error (p->source, line, "can't expand \"%s\"", raw_value);
+    dds__router_params_add_attr (p->params[p->params_depth - 1], name, expanded);
+    return 0;
+  }
 
   /* same syntax as in the configuration of Cyclone */
   char *value = ddsrt_expand_envvars (raw_value, 0);
@@ -350,6 +392,14 @@ static int proc_elem_data (void *varg, uintptr_t eleminfo, const char *data, int
 {
   struct parser *p = varg;
   const enum element elem = (enum element) eleminfo;
+  if (elem == ELEM_PARAMS)
+  {
+    char *expanded = dds__router_expand_env (data);
+    if (expanded == NULL)
+      return error (p->source, line, "can't expand \"%s\"", data);
+    dds__router_params_set_text (p->params[p->params_depth - 1], expanded);
+    return 0;
+  }
   if (elem != ELEM_CYCLONEDDS)
     return error (p->source, line, "unexpected text in \"%s\"", element_name (elem));
   capture_end_tag (&p->capture);
@@ -411,6 +461,9 @@ static int proc_elem_close (void *varg, uintptr_t eleminfo, int line)
     case ELEM_CYCLONEDDS:
       capture_close (&p->capture);
       return 0;
+    case ELEM_PARAMS:
+      p->params_depth--;
+      return 0;
     case ELEM_ROUTE:
     case ELEM_MESH:
       return close_route (p, line);
@@ -444,7 +497,7 @@ static bool parse_source (struct parser *p, const char *source)
   };
   struct ddsrt_xmlp_state *st;
   FILE *fp = NULL;
-  const uint32_t n_before = p->config->n_domains + p->config->n_routes;
+  const uint32_t n_before = p->config->n_domains + p->config->n_routes + p->config->plugins.n;
   if (source[0] == '<')
   {
     p->source = "command line";
@@ -470,10 +523,10 @@ static bool parse_source (struct parser *p, const char *source)
   capture_fini (&p->capture);
   if (!ok && !p->error)
     DDS_ERROR ("%s: unexpected content after the root element\n", p->source);
-  if (ok && p->config->n_domains + p->config->n_routes == n_before)
+  if (ok && p->config->n_domains + p->config->n_routes + p->config->plugins.n == n_before)
   {
     /* including an empty file, which the parser accepts */
-    DDS_ERROR ("%s: contains neither domains nor routes\n", p->source);
+    DDS_ERROR ("%s: contains no domains, routes or plugins\n", p->source);
     ok = false;
   }
   return ok;
@@ -545,6 +598,7 @@ dds_return_t dds__router_config_init (struct dds__router_config *config, uint32_
     ddsrt_free (p.refs[i].to);
   }
   ddsrt_free (p.refs);
+  ddsrt_free (p.params);
   if (ok)
     return DDS_RETCODE_OK;
   dds__router_config_fini (config);
@@ -556,6 +610,13 @@ static void free_strings (struct dds__router_strings *strings)
   for (uint32_t i = 0; i < strings->n; i++)
     ddsrt_free (strings->strs[i]);
   ddsrt_free (strings->strs);
+}
+
+static void free_components (struct dds__router_components *components)
+{
+  for (uint32_t i = 0; i < components->n; i++)
+    dds__router_params_free (components->elems[i]);
+  ddsrt_free (components->elems);
 }
 
 void dds__router_config_fini (struct dds__router_config *config)
@@ -574,8 +635,10 @@ void dds__router_config_fini (struct dds__router_config *config)
     ddsrt_free (route->to.idx);
     free_strings (&route->include);
     free_strings (&route->exclude);
+    free_components (&route->components);
   }
   ddsrt_free (config->routes);
+  free_components (&config->plugins);
   memset (config, 0, sizeof (*config));
 }
 

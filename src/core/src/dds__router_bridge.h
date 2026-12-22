@@ -16,6 +16,7 @@
 
 #include "dds/dds.h"
 
+#include "dds__router_pipeline.h"
 #include "dds__router_reader_cache.h"
 
 #if defined (__cplusplus)
@@ -25,7 +26,7 @@ extern "C" {
 /* Forwards a topic from one domain to another, for a group of writers.
 
    Each writer in the source domain is represented by a writer of its own in the target domain, its
-   mirror. This has the same QoS and exists for as long as the source writer does, hence everything
+   mirror. Unless changed by a transform this has the same QoS. It exists for as long as the source writer does, hence everything
    that depends on the writer (ownership, liveliness, registrations of instances, partitions) works
    in the target domain without the router having to know about it.
 
@@ -50,6 +51,7 @@ struct dds__router_bridge_config {
   dds_entity_t target;       /* participant */
   dds_entity_t publications; /* reader for DCPSPublication in the source domain */
   const struct dds__router_writer_group *group;
+  const struct dds__router_pipeline *pipeline; /* NULL if there are no transforms */
   bool no_keyhash;           /* don't ask for the key hash, for testing what happens if a source doesn't provide it */
   uint32_t max_samples;      /* size of the reader cache */
   enum dds__router_overflow overflow;
@@ -61,6 +63,7 @@ struct dds__router_bridge_stats {
   uint64_t forwarded;    /* number of samples written */
   /* Samples not forwarded: */
   uint64_t ignored;      /* writer belongs to another bridge */
+  uint64_t filtered;     /* by a transform */
   uint64_t no_mirror;    /* creating the mirror failed */
   uint64_t no_identity;  /* instance unknown, but the QoS of the writer requires it */
   uint64_t no_payload;   /* only a key hash that can't be converted to a key */

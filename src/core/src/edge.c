@@ -72,6 +72,7 @@ static void add_stats (struct dds__router_bridge_stats *total, const struct dds_
   total->mirrors += s->mirrors;
   total->forwarded += s->forwarded;
   total->ignored += s->ignored;
+  total->filtered += s->filtered;
   total->no_mirror += s->no_mirror;
   total->no_identity += s->no_identity;
   total->no_payload += s->no_payload;
@@ -152,6 +153,7 @@ static void add_bridge (struct dds__router_edge *e, const struct dds__router_wri
     .target = e->config.target,
     .publications = e->publications,
     .group = group,
+    .pipeline = e->config.pipeline,
     .no_keyhash = e->config.no_keyhash,
     .max_samples = e->config.max_samples,
     .overflow = e->config.overflow

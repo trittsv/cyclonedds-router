@@ -36,7 +36,7 @@ typedef struct dds_router dds_router_t;
 /**
  * @brief Creates a router from its configuration
  *
- * This only reads and validates the configuration, nothing happens in any DDS domain until it is
+ * This only loads the plugins and validates the configuration, nothing happens in any DDS domain until it is
  * started. Errors are logged using the log functions of Cyclone DDS.
  *
  * @param[out] router     the new router
@@ -44,7 +44,7 @@ typedef struct dds_router dds_router_t;
  * @param[in]  sources    each is the name of a file, optionally preceded by "file://", or XML starting
  *                        with a '<'. The domains and routes of all of them are combined.
  *
- * @returns DDS_RETCODE_OK, or DDS_RETCODE_BAD_PARAMETER if the configuration is invalid
+ * @returns DDS_RETCODE_OK, or an error code if the configuration is invalid
  */
 DDS_ROUTER_EXPORT dds_return_t dds_router_create (dds_router_t **router, uint32_t n_sources, const char * const *sources);
 

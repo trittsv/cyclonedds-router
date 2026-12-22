@@ -86,6 +86,20 @@ bool dds__router_serdata_has_payload (const struct ddsi_serdata *serdata);
  */
 struct ddsi_serdata *dds__router_serdata_convert (const struct ddsi_sertype *sertype, const struct ddsi_serdata *serdata);
 
+/** @brief Returns the serialized data including the header, there must be a payload */
+const void *dds__router_serdata_payload (const struct ddsi_serdata *serdata, size_t *size);
+
+/**
+ * @brief Creates a serdata that only differs in the payload
+ *
+ * @param[in] serdata  sample with an opaque sertype
+ * @param[in] data     serialized data including the header, with the same key
+ * @param[in] size     size of the data
+ *
+ * @returns a new serdata, or NULL if the size is invalid
+ */
+struct ddsi_serdata *dds__router_serdata_with_payload (const struct ddsi_serdata *serdata, const void *data, size_t size);
+
 #if defined (__cplusplus)
 }
 #endif
