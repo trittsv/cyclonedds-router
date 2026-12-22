@@ -9,6 +9,16 @@ and can change topic names, partitions and QoS. The interface for plugins exists
 yet. The design is described in
 [docs/design](docs/design/architecture.md) (in German).
 
+## Installation
+
+There are archives for Linux (x86_64, aarch64), macOS (arm64) and Windows (x86_64) that contain everything
+needed for running the router and for building plugins, including Cyclone DDS. Unpack it anywhere and run
+`bin/cyclonedds-router`, the examples are in `share/cyclonedds-router/examples`.
+
+* Linux: requires glibc 2.35 and OpenSSL 3, e.g. Ubuntu 22.04 or Debian 12
+* macOS: the programs aren't signed by a registered developer. If macOS refuses to run these use
+  `xattr -dr com.apple.quarantine <directory>`.
+
 ## Usage
 
 ```bash
@@ -154,6 +164,9 @@ Options:
 * `-DWERROR=ON`: treat compiler warnings as errors
 * `-DSANITIZER=address,undefined`: enable sanitizers. The thread sanitizer requires a Cyclone DDS
   built with it as well, and `TSAN_OPTIONS=suppressions=<path-to>/tests/tsan.supp`
+
+`scripts/package.sh` builds the archive for download and `scripts/test-package.sh` checks it. GitHub
+Actions does this for all platforms, and for a tag `v<version>` creates a draft of a release.
 
 ## Contributing
 

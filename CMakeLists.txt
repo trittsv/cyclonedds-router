@@ -52,6 +52,7 @@ elseif(CMAKE_C_COMPILER_ID STREQUAL "GNU")
   add_compile_options(-Wall -Wextra -Wconversion $<$<COMPILE_LANGUAGE:C>:-Wmissing-prototypes>)
 elseif(MSVC)
   add_compile_options(/W3)
+  add_compile_definitions(_CRT_SECURE_NO_WARNINGS)
 endif()
 if(WERROR)
   add_compile_options($<IF:$<C_COMPILER_ID:MSVC>,/WX,-Werror>)
@@ -78,8 +79,10 @@ include(GNUInstallDirs)
 include(RouterPlugin)
 
 # Installations are relocatable: people download a prebuilt router and unpack it anywhere. The
-# link path is for finding a Cyclone DDS that is installed elsewhere.
-set(CMAKE_INSTALL_RPATH_USE_LINK_PATH TRUE)
+# link path is for finding a Cyclone DDS that is installed elsewhere, packages include it.
+if(NOT DEFINED CMAKE_INSTALL_RPATH_USE_LINK_PATH)
+  set(CMAKE_INSTALL_RPATH_USE_LINK_PATH TRUE)
+endif()
 file(RELATIVE_PATH libdir_from_bindir
   "${CMAKE_INSTALL_FULL_BINDIR}" "${CMAKE_INSTALL_FULL_LIBDIR}")
 if(APPLE)
@@ -109,8 +112,11 @@ install(
   FILES etc/cyclonedds-router.xsd
   DESTINATION "${CMAKE_INSTALL_DATADIR}/cyclonedds-router" COMPONENT bin)
 install(
-  DIRECTORY examples/config
-  DESTINATION "${CMAKE_INSTALL_DATADIR}/cyclonedds-router/examples" COMPONENT bin)
+  DIRECTORY examples
+  DESTINATION "${CMAKE_INSTALL_DATADIR}/cyclonedds-router" COMPONENT bin)
+install(
+  FILES LICENSE NOTICE.md README.md CHANGELOG.md
+  DESTINATION "${CMAKE_INSTALL_DATADIR}/doc/cyclonedds-router" COMPONENT bin)
 
 set(CMAKE_INSTALL_CMAKEDIR "${CMAKE_INSTALL_LIBDIR}/cmake/${PROJECT_NAME}")
 configure_package_config_file(
@@ -132,3 +138,26 @@ install(
   FILE "${PROJECT_NAME}Targets.cmake"
   NAMESPACE "${PROJECT_NAME}::"
   DESTINATION "${CMAKE_INSTALL_CMAKEDIR}" COMPONENT dev)
+
+# The archives for download, scripts/package.sh adds Cyclone DDS to these
+if(MSVC)
+  set(CMAKE_INSTALL_SYSTEM_RUNTIME_COMPONENT lib)
+  include(InstallRequiredSystemLibraries)
+endif()
+if(APPLE)
+  set(package_system "macos")
+else()
+  string(TOLOWER "${CMAKE_SYSTEM_NAME}" package_system)
+endif()
+string(TOLOWER "${CMAKE_SYSTEM_PROCESSOR}" package_processor)
+string(REPLACE "amd64" "x86_64" package_processor "${package_processor}")
+if(WIN32)
+  set(CPACK_GENERATOR "ZIP")
+else()
+  set(CPACK_GENERATOR "TGZ")
+endif()
+set(CPACK_PACKAGE_NAME "cyclonedds-router")
+set(CPACK_PACKAGE_VENDOR "Eclipse Cyclone DDS project")
+set(CPACK_PACKAGE_FILE_NAME "cyclonedds-router-${PROJECT_VERSION}-${package_system}-${package_processor}")
+set(CPACK_VERBATIM_VARIABLES TRUE)
+include(CPack)
