@@ -125,7 +125,16 @@ Fällt G1 negativ aus, wird zuerst die Architektur angepasst, bevor Phase 2 begi
 | 2.6 `std-transforms` | `TopicRename`, `Partition` (Map, Prefix, Postfix), `Qos` als eigene Plugin-Bibliothek, inklusive XSD-Fragment | 2.5 | Integrationstests je Komponente, Partition-Beispiel aus den Anforderungen | M |
 | 2.7 CLI | `cyclonedds-router -c <quelle>` (mehrfach möglich, Datei oder Inline-XML wie bei `CYCLONEDDS_URI`, aber ohne Umgebungsvariable), `--check` (nur validieren), Log-Level, sauberes Beenden bei SIGINT/SIGTERM, Exit-Codes | 2.1 | Smoke-Test in der CI | S |
 | 2.8 Beispiele und Doku | `examples/config/` (die Szenarien aus den Anforderungen), `examples/plugin_c/`, Sphinx-Gerüst, Benutzerhandbuch für Konfiguration und Plugin-API | 2.6, 2.7 | Beispiele laufen in der CI | M |
-| 2.9 Release 0.1 | Windows in der CI-Matrix, Installation und CPack, Versionierung, Changelog | alle | Pakete bauen auf allen drei Plattformen | S |
+| 2.9 Release 0.1 | Umgesetzt, siehe unten. Offen: Lauf auf GitHub, erst der zeigt, ob Linux und Windows funktionieren | alle | Pakete bauen auf allen drei Plattformen | S |
+
+**Stand AP 2.9:** Umgesetzt in `scripts/package.sh`, `scripts/test-package.sh` und `.github/workflows/package.yml`. Ergebnisse:
+
+- Ein Archiv je Plattform (Linux x86_64 und aarch64, macOS arm64, Windows x86_64) mit Router, Plugins, Cyclone, `idlc`, Headern und Beispielen. Es läuft nach dem Entpacken an jedem Ort, auch zum Bauen eigener Plugins.
+- Cyclone ist mit DDS Security gebaut und braucht dafür OpenSSL 3. Auf macOS und Windows liegt es bei, unter Linux wird das des Systems benutzt. **Folge:** Bei Sicherheitslücken in OpenSSL braucht es für macOS und Windows ein neues Paket.
+- Gebaut wird unter Linux auf Ubuntu 22.04, damit die Pakete auch auf anderen Distributionen laufen (ab glibc 2.35).
+- Ein Tag `v<Version>` erzeugt den Entwurf eines Releases mit Prüfsummen. Veröffentlichen muss ihn ein Mensch.
+- Die macOS-Programme sind nicht mit einer Apple-Entwickler-ID signiert, macOS warnt deshalb nach dem Herunterladen.
+- Lokal geprüft ist nur das macOS-Paket. Unter Windows gibt es keine HTTP-Tests, und Compiler-Warnungen sind dort noch keine Fehler.
 
 **Stand AP 2.4:** Umgesetzt in `src/core/src/type.c` und `edge.c`, dazu aus AP 3.1 die Types-Plugins und der typisierte Zugriff. Ergebnisse:
 
