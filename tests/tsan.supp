@@ -1,0 +1,4 @@
+# Cyclone DDS synchronizes some data using explicit memory fences and lock-free hash tables, which
+# the thread sanitizer doesn't understand. Only races where the access itself is in Cyclone are
+# suppressed: "race" would also hide the races in router code that is called by Cyclone.
+race_top:libddsc

@@ -1,0 +1,36 @@
+#
+# Copyright(c) 2026 Contributors to the Eclipse Foundation
+#
+# This program and the accompanying materials are made available under the
+# terms of the Eclipse Public License v. 2.0 which is available at
+# http://www.eclipse.org/legal/epl-2.0, or the Eclipse Distribution License
+# v. 1.0 which is available at
+# http://www.eclipse.org/org/documents/edl-v10.php.
+#
+# SPDX-License-Identifier: EPL-2.0 OR BSD-3-Clause
+#
+include(CUnit)
+include(CheckLanguage)
+
+idlc_generate(TARGET test_types FILES idl/TestTypes.idl)
+idlc_generate(TARGET test_types_no_type_info FILES idl/TestTypesNoTypeInfo.idl NO_TYPE_INFO)
+
+add_library(test_common STATIC common/test_common.c common/test_common.h)
+target_include_directories(test_common PUBLIC "${CMAKE_CURRENT_LIST_DIR}/common")
+target_link_libraries(test_common PUBLIC
+  ucunit test_types test_types_no_type_info CycloneDDS::ddsc)
+
+add_cunit_executable(cunit_router harness.c)
+target_link_libraries(cunit_router PRIVATE test_common router)
+
+add_test(NAME tool_version COMMAND cyclonedds-router --version)
+set_tests_properties(tool_version PROPERTIES
+  PASS_REGULAR_EXPRESSION "cyclonedds-router ${PROJECT_VERSION}")
+
+# The public headers must be usable from C++, compiling is the test
+check_language(CXX)
+if(CMAKE_CXX_COMPILER)
+  enable_language(CXX)
+  add_library(test_headers_cxx OBJECT headers.cpp)
+  target_link_libraries(test_headers_cxx PRIVATE router)
+endif()
