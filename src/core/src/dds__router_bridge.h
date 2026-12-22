@@ -44,6 +44,10 @@ struct dds__router_writer_group {
   bool reliable;
   bool transient_local; /* or higher */
   bool exclusive;       /* ownership */
+  /* Whether the type is needed: because of a transform, or for identifying the instances if there is no
+     key hash. The latter only matters for transient-local writers, see mirror_create_writer. */
+  bool typed;
+  ddsi_typeinfo_t *type_info; /* NULL if not typed, or if the writer doesn't provide it */
 };
 
 struct dds__router_bridge_config {
@@ -52,6 +56,7 @@ struct dds__router_bridge_config {
   dds_entity_t publications; /* reader for DCPSPublication in the source domain */
   const struct dds__router_writer_group *group;
   const struct dds__router_pipeline *pipeline; /* NULL if there are no transforms */
+  struct dds__router_type *type; /* NULL if unknown. On success the bridge becomes the owner. */
   bool no_keyhash;           /* don't ask for the key hash, for testing what happens if a source doesn't provide it */
   uint32_t max_samples;      /* size of the reader cache */
   enum dds__router_overflow overflow;
@@ -70,8 +75,8 @@ struct dds__router_bridge_stats {
   uint64_t write_failed; /* writing failed, e.g. a timeout */
 };
 
-/** @brief Gets the group for a writer, free it with dds__router_writer_group_fini */
-void dds__router_writer_group_init (struct dds__router_writer_group *group, const dds_builtintopic_endpoint_t *writer);
+/** @brief Gets the group for a writer, needs_type is whether a transform needs the type. Free it with dds__router_writer_group_fini */
+void dds__router_writer_group_init (struct dds__router_writer_group *group, const dds_builtintopic_endpoint_t *writer, bool needs_type);
 
 /** @brief Frees the contents of the group */
 void dds__router_writer_group_fini (struct dds__router_writer_group *group);

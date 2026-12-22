@@ -22,6 +22,9 @@
 #include "dds__router_pipeline.h"
 #include "dds__router_registry.h"
 
+/* Usually it only takes a few milliseconds to get a type */
+#define TYPE_TIMEOUT DDS_SECS (2)
+
 struct edge_node {
   char *name;
   struct dds__router_pipeline *pipeline;
@@ -93,6 +96,8 @@ static dds_return_t create_edge (struct dds_router *r, struct dds__router_config
     .accept_topic = accept_topic,
     .accept_topic_arg = route,
     .pipeline = en.pipeline,
+    .registry = r->registry,
+    .type_timeout = TYPE_TIMEOUT,
     .max_samples = route->queue,
     .overflow = route->overflow
   };

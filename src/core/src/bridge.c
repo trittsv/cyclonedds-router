@@ -29,6 +29,7 @@ struct mirror {
   dds_entity_t topic;           /* a transform can give each mirror a different one */
   dds_entity_t writer;          /* 0 if there is none */
   const struct ddsi_sertype *sertype; /* owned by topic */
+  ddsi_typeinfo_t *type_info;   /* of the source writer, NULL if it has none */
   bool ignored;                 /* source writer is of another group, so there won't be a writer */
   bool filtered;                /* a transform doesn't want the writer to be forwarded */
   bool failed;                  /* don't try again to create the writer until the source writer is lost */
@@ -44,6 +45,7 @@ struct dds__router_bridge {
   dds_entity_t target;
   dds_entity_t source_topic;
   const struct dds__router_pipeline *pipeline;
+  struct dds__router_type *type;
   bool no_keyhash;
   dds_entity_t reader;
   struct dds_rhc *cache; /* owned by reader */
@@ -85,7 +87,7 @@ static dds_time_t min_time (dds_time_t a, dds_time_t b)
 
 /*** writer groups ***/
 
-void dds__router_writer_group_init (struct dds__router_writer_group *group, const dds_builtintopic_endpoint_t *writer)
+void dds__router_writer_group_init (struct dds__router_writer_group *group, const dds_builtintopic_endpoint_t *writer, bool needs_type)
 {
   dds_reliability_kind_t reliability = DDS_RELIABILITY_BEST_EFFORT;
   dds_durability_kind_t durability = DDS_DURABILITY_VOLATILE;
@@ -101,18 +103,24 @@ void dds__router_writer_group_init (struct dds__router_writer_group *group, cons
   group->reliable = (reliability == DDS_RELIABILITY_RELIABLE);
   group->transient_local = (durability != DDS_DURABILITY_VOLATILE);
   group->exclusive = (ownership == DDS_OWNERSHIP_EXCLUSIVE);
+  group->typed = needs_type || (group->has_key && group->transient_local);
+  const ddsi_typeinfo_t *type_info = group->typed ? dds__router_get_type_info (writer) : NULL;
+  group->type_info = type_info ? ddsi_typeinfo_dup (type_info) : NULL;
 }
 
 void dds__router_writer_group_fini (struct dds__router_writer_group *group)
 {
   ddsrt_free (group->topic_name);
   ddsrt_free (group->type_name);
+  if (group->type_info)
+    ddsi_typeinfo_free (group->type_info);
 }
 
 bool dds__router_writer_group_equal (const struct dds__router_writer_group *a, const struct dds__router_writer_group *b)
 {
   return a->has_key == b->has_key && a->reliable == b->reliable && a->transient_local == b->transient_local &&
-    a->exclusive == b->exclusive && strcmp (a->topic_name, b->topic_name) == 0 && strcmp (a->type_name, b->type_name) == 0;
+    a->exclusive == b->exclusive && strcmp (a->topic_name, b->topic_name) == 0 && strcmp (a->type_name, b->type_name) == 0 &&
+    a->typed == b->typed && dds__router_type_info_equal (a->type_info, b->type_info);
 }
 
 static dds_qos_t *create_reader_qos (const struct dds__router_writer_group *group)
@@ -157,9 +165,9 @@ static void mirror_delete_writer (struct dds__router_bridge *b, struct mirror *m
   m->assert_at = DDS_NEVER;
 }
 
-static dds_entity_t create_topic (dds_entity_t pp, const char *name, const struct dds__router_writer_group *group, bool no_keyhash, const struct ddsi_sertype **sertype)
+static dds_entity_t create_topic (dds_entity_t pp, const char *name, const struct dds__router_writer_group *group, const struct dds__router_type *type, bool no_keyhash, const struct ddsi_sertype **sertype)
 {
-  struct ddsi_sertype *st = dds__router_sertype_new (group->type_name, group->has_key, NULL);
+  struct ddsi_sertype *st = dds__router_sertype_new (group->type_name, group->has_key, type ? type->desc : NULL);
   if (st == NULL)
     return DDS_RETCODE_BAD_PARAMETER;
   if (no_keyhash)
@@ -199,7 +207,7 @@ static void mirror_create_writer_ep (struct dds__router_bridge *b, struct mirror
   }
 
   m->failed = true;
-  if ((m->topic = create_topic (b->target, endpoint->topic, &b->group, b->no_keyhash, &m->sertype)) < 0)
+  if ((m->topic = create_topic (b->target, endpoint->topic, &b->group, b->type, b->no_keyhash, &m->sertype)) < 0)
   {
     DDS_ERROR ("%s: creating topic %s failed: %s\n", b->group.topic_name, endpoint->topic, dds_strretcode (m->topic));
     m->topic = 0;
@@ -241,13 +249,16 @@ static void mirror_create_writer (struct dds__router_bridge *b, struct mirror *m
     return;
   }
   struct dds__router_writer_group group;
-  dds__router_writer_group_init (&group, ep);
+  dds__router_writer_group_init (&group, ep, dds__router_pipeline_needs_type (b->pipeline));
   m->ignored = !dds__router_writer_group_equal (&group, &b->group);
   dds__router_writer_group_fini (&group);
   if (!m->ignored)
   {
+    const ddsi_typeinfo_t *type_info = dds__router_get_type_info (ep);
+    if (m->type_info == NULL && type_info != NULL)
+      m->type_info = ddsi_typeinfo_dup (type_info);
     struct dds_router_endpoint endpoint = {
-      .source_topic = b->group.topic_name, .type_name = b->group.type_name,
+      .source_topic = b->group.topic_name, .type_name = b->group.type_name, .type = b->type,
       .topic = ddsrt_strdup (b->group.topic_name), .qos = ep->qos
     };
     mirror_create_writer_ep (b, m, has_identity, &endpoint);
@@ -275,8 +286,11 @@ static struct mirror *mirror_new (struct dds__router_bridge *b, dds_instance_han
 
 static void mirror_free (void *vm, void *vb)
 {
-  mirror_delete_writer (vb, vm);
-  ddsrt_free (vm);
+  struct mirror *m = vm;
+  mirror_delete_writer (vb, m);
+  if (m->type_info)
+    ddsi_typeinfo_free (m->type_info);
+  ddsrt_free (m);
 }
 
 /*** forwarding ***/
@@ -295,7 +309,8 @@ static void source_writer_lost (struct dds__router_bridge *b, dds_instance_handl
 static void write_sample (struct dds__router_bridge *b, const struct mirror *m, struct ddsi_serdata *serdata)
 {
   struct dds_router_sample sample = {
-    .serdata = ddsi_serdata_ref (serdata), .source_topic = b->group.topic_name, .type_name = b->group.type_name
+    .serdata = ddsi_serdata_ref (serdata), .source_topic = b->group.topic_name, .type_name = b->group.type_name,
+    .type = b->type, .type_info = m->type_info
   };
   struct ddsi_serdata *sd;
   if (b->pipeline && dds__router_pipeline_sample (b->pipeline, &sample) != DDS_ROUTER_PASS)
@@ -405,7 +420,7 @@ bool dds__router_bridge_cleanup (struct dds__router_bridge *b)
     else
     {
       ddsrt_hh_remove_present (b->mirrors, m);
-      ddsrt_free (m);
+      mirror_free (m, b);
     }
   }
   return !any;
@@ -416,7 +431,7 @@ bool dds__router_bridge_cleanup (struct dds__router_bridge *b)
 static dds_return_t create_entities (struct dds__router_bridge *b, const struct dds__router_bridge_config *config)
 {
   const struct ddsi_sertype *source_sertype;
-  if ((b->source_topic = create_topic (config->source, config->group->topic_name, config->group, config->no_keyhash, &source_sertype)) < 0)
+  if ((b->source_topic = create_topic (config->source, config->group->topic_name, config->group, b->type, config->no_keyhash, &source_sertype)) < 0)
     return b->source_topic;
 
   dds_qos_t *qos = create_reader_qos (config->group);
@@ -438,15 +453,18 @@ dds_return_t dds__router_bridge_new (struct dds__router_bridge **bridge, const s
   b->target = config->target;
   b->publications = config->publications;
   b->pipeline = config->pipeline;
+  b->type = config->type;
   b->no_keyhash = config->no_keyhash;
   b->group = *config->group;
   b->group.topic_name = ddsrt_strdup (config->group->topic_name);
   b->group.type_name = ddsrt_strdup (config->group->type_name);
+  b->group.type_info = config->group->type_info ? ddsi_typeinfo_dup (config->group->type_info) : NULL;
   b->mirrors = ddsrt_hh_new (1, mirror_hash, mirror_equals);
   b->next_timer = DDS_NEVER;
   const dds_return_t rc = create_entities (b, config);
   if (rc != DDS_RETCODE_OK)
   {
+    b->type = NULL;
     dds__router_bridge_free (b);
     return rc;
   }
@@ -462,6 +480,7 @@ void dds__router_bridge_free (struct dds__router_bridge *bridge)
   for (size_t i = 0; i < sizeof (entities) / sizeof (entities[0]); i++)
     if (entities[i] > 0)
       (void) dds_delete (entities[i]);
+  dds__router_type_free (bridge->type);
   ddsrt_free (bridge->matched);
   dds__router_writer_group_fini (&bridge->group);
   ddsrt_free (bridge);

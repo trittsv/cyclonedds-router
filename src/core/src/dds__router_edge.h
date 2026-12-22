@@ -42,6 +42,8 @@ struct dds__router_edge_config {
   bool (*accept_topic) (void *arg, const char *topic_name);
   void *accept_topic_arg;
   const struct dds__router_pipeline *pipeline; /* transforms, NULL if none. Must not be used by another edge. */
+  const struct dds_router_registry *registry;  /* for types from plugins, NULL if none */
+  dds_duration_t type_timeout; /* after which data is forwarded without knowing the type, unless a transform needs it */
   bool no_keyhash;      /* see dds__router_bridge_config */
   uint32_t max_samples; /* for each bridge */
   enum dds__router_overflow overflow;
@@ -49,6 +51,7 @@ struct dds__router_edge_config {
 
 struct dds__router_edge_stats {
   uint32_t bridges; /* current number of bridges */
+  uint32_t waiting; /* current number of writer groups that aren't forwarded because the type is unknown */
   struct dds__router_bridge_stats total; /* for all bridges, including those that no longer exist */
 };
 

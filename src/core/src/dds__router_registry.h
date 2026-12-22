@@ -40,6 +40,9 @@ dds_return_t dds__router_registry_load (struct dds_router_registry *registry, co
 /** @brief Returns the operations of a transform, or NULL if there is none with this name */
 const struct dds_router_transform_ops *dds__router_registry_find (const struct dds_router_registry *registry, const char *name);
 
+/** @brief Returns the descriptor of a type registered by a plugin, or NULL if there is none with this name */
+const dds_topic_descriptor_t *dds__router_registry_find_type (const struct dds_router_registry *registry, const char *type_name);
+
 #if defined (__cplusplus)
 }
 #endif

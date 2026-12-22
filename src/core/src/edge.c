@@ -19,12 +19,25 @@
 
 #include "dds__router_edge.h"
 
+/* Requests are repeated because whoever knows the type may not have been discovered yet */
+#define TYPE_REQUEST_INTERVAL DDS_MSECS (200)
+#define TYPE_POLL_INTERVAL DDS_MSECS (10)
+
 struct bridge_node {
   struct bridge_node *next;
   struct dds__router_bridge *bridge;
   bool active;        /* possibly has something to forward */
   bool check_matched; /* matching writers possibly changed */
   bool unused;        /* no source writers left, only valid during cleanup */
+};
+
+/* A group of writers for which there is no bridge yet because of its type */
+struct waiting_group {
+  struct waiting_group *next;
+  struct dds__router_writer_group group;
+  dds_time_t t_request; /* when to ask for the type again */
+  dds_time_t t_timeout;
+  bool unused;          /* no source writers left, only valid during cleanup */
 };
 
 struct handles {
@@ -55,11 +68,14 @@ struct dds__router_edge {
   bool check_new; /* there are new publications */
   bool cleanup;   /* publications or bridges may no longer be needed */
   dds_time_t next_timer;
+  dds_time_t next_poll; /* for the types of the waiting groups */
 
-  /* The list is only changed by the thread, which therefore only needs the lock for doing that */
+  /* The lists are only changed by the thread, which therefore only needs the lock for doing that */
   ddsrt_mutex_t lock;
   struct bridge_node *bridges;
   uint32_t n_bridges;
+  struct waiting_group *waiting;
+  uint32_t n_waiting;
   struct dds__router_bridge_stats retired; /* total for the bridges that no longer exist */
 };
 
@@ -146,7 +162,8 @@ static bool is_accepted (const struct dds__router_edge *e, const dds_builtintopi
 
 /*** bridges ***/
 
-static void add_bridge (struct dds__router_edge *e, const struct dds__router_writer_group *group)
+/* Takes over the type */
+static void add_bridge (struct dds__router_edge *e, const struct dds__router_writer_group *group, struct dds__router_type *type)
 {
   const struct dds__router_bridge_config config = {
     .source = e->config.source,
@@ -154,6 +171,7 @@ static void add_bridge (struct dds__router_edge *e, const struct dds__router_wri
     .publications = e->publications,
     .group = group,
     .pipeline = e->config.pipeline,
+    .type = type,
     .no_keyhash = e->config.no_keyhash,
     .max_samples = e->config.max_samples,
     .overflow = e->config.overflow
@@ -163,6 +181,7 @@ static void add_bridge (struct dds__router_edge *e, const struct dds__router_wri
   if (rc != DDS_RETCODE_OK)
   {
     DDS_ERROR ("%s: can't forward topic %s: %s\n", e->config.name, group->topic_name, dds_strretcode (rc));
+    dds__router_type_free (type);
     return;
   }
   DDS_INFO ("%s: forwarding topic %s, type %s\n", e->config.name, group->topic_name, group->type_name);
@@ -204,6 +223,129 @@ static void remove_bridge (struct dds__router_edge *e, struct bridge_node **pbn)
   ddsrt_free (bn);
 }
 
+/*** types ***/
+
+static struct dds__router_type *get_type (const struct dds__router_edge *e, const struct dds__router_writer_group *group, bool request)
+{
+  struct dds__router_type *type = NULL;
+  if (group->type_info)
+    type = dds__router_type_lookup (e->config.source, group->type_info, request);
+  else if (e->config.registry)
+  {
+    const dds_topic_descriptor_t *desc = dds__router_registry_find_type (e->config.registry, group->type_name);
+    if (desc)
+      type = dds__router_type_new (desc);
+  }
+  if (type && (type->desc->m_nkeys > 0) != group->has_key)
+  {
+    /* only possible for a wrong descriptor or an implementation that provides wrong information */
+    dds__router_type_free (type);
+    type = NULL;
+  }
+  return type;
+}
+
+/* Creates the bridge if the type is available, or if it isn't but can do without */
+static bool try_add_bridge (struct dds__router_edge *e, const struct dds__router_writer_group *group, bool request, bool timeout)
+{
+  struct dds__router_type *type = group->typed ? get_type (e, group, request) : NULL;
+  if (type == NULL && group->typed)
+  {
+    if (dds__router_pipeline_needs_type (e->config.pipeline))
+      return false;
+    if (group->type_info != NULL && !timeout)
+      return false;
+  }
+  add_bridge (e, group, type);
+  return true;
+}
+
+/* Takes over the group */
+static void add_waiting (struct dds__router_edge *e, struct dds__router_writer_group *group)
+{
+  const dds_time_t tnow = dds_time ();
+  struct waiting_group *w = ddsrt_malloc (sizeof (*w));
+  w->group = *group;
+  w->unused = false;
+  if (group->type_info != NULL)
+  {
+    w->t_request = tnow + TYPE_REQUEST_INTERVAL;
+    w->t_timeout = tnow + e->config.type_timeout;
+    if (tnow + TYPE_POLL_INTERVAL < e->next_poll)
+      e->next_poll = tnow + TYPE_POLL_INTERVAL;
+  }
+  else
+  {
+    /* it won't change while the writers exist */
+    DDS_ERROR ("%s: can't forward topic %s: type %s is needed, but there is no type information for it and no plugin provides it\n", e->config.name, group->topic_name, group->type_name);
+    w->t_request = w->t_timeout = DDS_NEVER;
+  }
+  ddsrt_mutex_lock (&e->lock);
+  w->next = e->waiting;
+  e->waiting = w;
+  e->n_waiting++;
+  ddsrt_mutex_unlock (&e->lock);
+}
+
+static void remove_waiting (struct dds__router_edge *e, struct waiting_group **pw)
+{
+  struct waiting_group *w = *pw;
+  ddsrt_mutex_lock (&e->lock);
+  *pw = w->next;
+  e->n_waiting--;
+  ddsrt_mutex_unlock (&e->lock);
+  dds__router_writer_group_fini (&w->group);
+  ddsrt_free (w);
+}
+
+static void poll_types (struct dds__router_edge *e)
+{
+  const dds_time_t tnow = dds_time ();
+  if (tnow < e->next_poll)
+    return;
+  e->next_poll = DDS_NEVER;
+  struct waiting_group **pw = &e->waiting;
+  while (*pw != NULL)
+  {
+    struct waiting_group *w = *pw;
+    const bool request = (tnow >= w->t_request), timeout = (tnow >= w->t_timeout);
+    if (w->group.type_info == NULL)
+    {
+      pw = &w->next;
+      continue;
+    }
+    if (timeout)
+    {
+      DDS_WARNING ("%s: no response to requests for type %s of topic %s\n", e->config.name, w->group.type_name, w->group.topic_name);
+      w->t_timeout = DDS_NEVER;
+    }
+    if (try_add_bridge (e, &w->group, request, timeout))
+    {
+      remove_waiting (e, pw);
+      continue;
+    }
+    if (request)
+      w->t_request = tnow + TYPE_REQUEST_INTERVAL;
+    e->next_poll = tnow + TYPE_POLL_INTERVAL;
+    pw = &w->next;
+  }
+}
+
+static bool is_waiting (const struct dds__router_edge *e, const struct dds__router_writer_group *group)
+{
+  for (const struct waiting_group *w = e->waiting; w != NULL; w = w->next)
+    if (dds__router_writer_group_equal (&w->group, group))
+      return true;
+  return false;
+}
+
+static void init_group (const struct dds__router_edge *e, struct dds__router_writer_group *group, const dds_builtintopic_endpoint_t *ep)
+{
+  dds__router_writer_group_init (group, ep, dds__router_pipeline_needs_type (e->config.pipeline));
+}
+
+/*** thread ***/
+
 static void require_bridge (struct dds__router_edge *e, dds_instance_handle_t writer)
 {
   dds_builtintopic_endpoint_t *ep = dds__router_get_publication (e->publications, writer);
@@ -212,18 +354,17 @@ static void require_bridge (struct dds__router_edge *e, dds_instance_handle_t wr
   if (is_accepted (e, ep))
   {
     struct dds__router_writer_group group;
-    dds__router_writer_group_init (&group, ep);
+    init_group (e, &group, ep);
     const struct bridge_node *bn = e->bridges;
     while (bn != NULL && !dds__router_writer_group_equal (dds__router_bridge_group (bn->bridge), &group))
       bn = bn->next;
-    if (bn == NULL)
-      add_bridge (e, &group);
-    dds__router_writer_group_fini (&group);
+    if (bn == NULL && !is_waiting (e, &group) && !try_add_bridge (e, &group, true, e->config.type_timeout == 0))
+      add_waiting (e, &group);
+    else
+      dds__router_writer_group_fini (&group);
   }
   dds_builtintopic_free_endpoint (ep);
 }
-
-/*** thread ***/
 
 static void check_matched_for_topic (struct dds__router_edge *e, dds_instance_handle_t writer)
 {
@@ -258,8 +399,9 @@ static bool is_needed (struct dds__router_edge *e, dds_instance_handle_t writer)
 
 /* A bridge can be removed if it has no source writers and there is no publication for which it would
    be created. All writers that have data in the bridge have a publication: Cyclone writes it before
-   matching the writer, and it is only forgotten once all data has been forwarded. */
-static void remove_unused_bridges (struct dds__router_edge *e, struct handles *handles)
+   matching the writer, and it is only forgotten once all data has been forwarded. A group waiting for
+   its type can be removed if there is no publication for it. */
+static void remove_unused (struct dds__router_edge *e, struct handles *handles)
 {
   bool any = false;
   for (struct bridge_node *bn = e->bridges; bn != NULL; bn = bn->next)
@@ -270,6 +412,8 @@ static void remove_unused_bridges (struct dds__router_edge *e, struct handles *h
     else if (bn->unused)
       any = true;
   }
+  for (struct waiting_group *w = e->waiting; w != NULL; w = w->next)
+    w->unused = any = true;
   if (!any)
     return;
 
@@ -282,10 +426,13 @@ static void remove_unused_bridges (struct dds__router_edge *e, struct handles *h
     if (is_accepted (e, ep))
     {
       struct dds__router_writer_group group;
-      dds__router_writer_group_init (&group, ep);
+      init_group (e, &group, ep);
       for (struct bridge_node *bn = e->bridges; bn != NULL; bn = bn->next)
         if (bn->unused && dds__router_writer_group_equal (dds__router_bridge_group (bn->bridge), &group))
           bn->unused = false;
+      for (struct waiting_group *w = e->waiting; w != NULL; w = w->next)
+        if (w->unused && dds__router_writer_group_equal (&w->group, &group))
+          w->unused = false;
       dds__router_writer_group_fini (&group);
     }
     dds_builtintopic_free_endpoint (ep);
@@ -299,6 +446,14 @@ static void remove_unused_bridges (struct dds__router_edge *e, struct handles *h
     else
       pbn = &(*pbn)->next;
   }
+  struct waiting_group **pw = &e->waiting;
+  while (*pw != NULL)
+  {
+    if ((*pw)->unused)
+      remove_waiting (e, pw);
+    else
+      pw = &(*pw)->next;
+  }
 }
 
 static void process (struct dds__router_edge *e, struct handles *handles)
@@ -311,6 +466,7 @@ static void process (struct dds__router_edge *e, struct handles *handles)
     for (uint32_t i = 0; i < handles->n; i++)
       require_bridge (e, handles->hs[i]);
   }
+  poll_types (e);
   const bool cleanup = e->cleanup;
   e->cleanup = false;
 
@@ -347,7 +503,7 @@ static void process (struct dds__router_edge *e, struct handles *handles)
     for (uint32_t i = 0; i < handles->n; i++)
       if (!is_needed (e, handles->hs[i]))
         forget_publication (e, handles->hs[i]);
-    remove_unused_bridges (e, handles);
+    remove_unused (e, handles);
   }
 }
 
@@ -374,7 +530,7 @@ static uint32_t edge_thread (void *varg)
       n_triggered = 2 * e->n_bridges + 2;
       triggered = ddsrt_realloc (triggered, n_triggered * sizeof (*triggered));
     }
-    const dds_return_t n = dds_waitset_wait_until (e->waitset, triggered, n_triggered, has_work (e) ? 0 : e->next_timer);
+    const dds_return_t n = dds_waitset_wait_until (e->waitset, triggered, n_triggered, has_work (e) ? 0 : (e->next_timer < e->next_poll) ? e->next_timer : e->next_poll);
     for (dds_return_t i = 0; i < n; i++)
     {
       if (triggered[i] == (dds_attach_t) e)
@@ -436,7 +592,7 @@ dds_return_t dds__router_edge_new (struct dds__router_edge **edge, const struct 
   struct dds__router_edge *e = ddsrt_malloc (sizeof (*e));
   memset (e, 0, sizeof (*e));
   e->config = *config;
-  e->next_timer = DDS_NEVER;
+  e->next_timer = e->next_poll = DDS_NEVER;
   ddsrt_mutex_init (&e->lock);
   const dds_return_t rc = create_entities (e);
   if (rc != DDS_RETCODE_OK)
@@ -475,6 +631,8 @@ void dds__router_edge_free (struct dds__router_edge *edge)
   dds__router_edge_stop (edge);
   while (edge->bridges)
     remove_bridge (edge, &edge->bridges);
+  while (edge->waiting)
+    remove_waiting (edge, &edge->waiting);
   if (edge->waitset > 0)
     (void) dds_delete (edge->waitset);
   if (edge->publications > 0)
@@ -487,6 +645,7 @@ void dds__router_edge_get_stats (struct dds__router_edge *edge, struct dds__rout
 {
   ddsrt_mutex_lock (&edge->lock);
   stats->bridges = edge->n_bridges;
+  stats->waiting = edge->n_waiting;
   stats->total = edge->retired;
   for (const struct bridge_node *bn = edge->bridges; bn != NULL; bn = bn->next)
   {

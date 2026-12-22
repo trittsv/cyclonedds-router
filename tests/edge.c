@@ -17,6 +17,7 @@
 
 #include "TestTypes.h"
 #include "dds__router_edge.h"
+#include "dds__router_registry.h"
 #include "events.h"
 #include "test_common.h"
 
@@ -25,8 +26,7 @@ static bool accept_topic (void *arg, const char *topic_name)
   return arg == NULL || strcmp (arg, topic_name) == 0;
 }
 
-/* topic_name is the one to forward, NULL for all */
-static struct dds__router_edge *create_edge (dds_entity_t source, dds_entity_t target, char *topic_name, bool request_keyhash, uint32_t max_samples, enum dds__router_overflow overflow)
+static struct dds__router_edge *create_edge_types (dds_entity_t source, dds_entity_t target, char *topic_name, bool request_keyhash, uint32_t max_samples, enum dds__router_overflow overflow, const struct dds_router_registry *registry, dds_duration_t type_timeout)
 {
   const struct dds__router_edge_config config = {
     .name = "test",
@@ -34,6 +34,8 @@ static struct dds__router_edge *create_edge (dds_entity_t source, dds_entity_t t
     .target = target,
     .accept_topic = accept_topic,
     .accept_topic_arg = topic_name,
+    .registry = registry,
+    .type_timeout = type_timeout,
     .no_keyhash = !request_keyhash,
     .max_samples = max_samples,
     .overflow = overflow
@@ -42,6 +44,12 @@ static struct dds__router_edge *create_edge (dds_entity_t source, dds_entity_t t
   const dds_return_t rc = dds__router_edge_new (&e, &config);
   CU_ASSERT_EQ_FATAL (rc, DDS_RETCODE_OK);
   return e;
+}
+
+/* topic_name is the one to forward, NULL for all */
+static struct dds__router_edge *create_edge (dds_entity_t source, dds_entity_t target, char *topic_name, bool request_keyhash, uint32_t max_samples, enum dds__router_overflow overflow)
+{
+  return create_edge_types (source, target, topic_name, request_keyhash, max_samples, overflow, NULL, DDS_SECS (2));
 }
 
 static void start (struct dds__router_edge *e)
@@ -488,22 +496,48 @@ CU_Test (router_edge, liveliness, .fini = test_fini, .timeout = 60)
   dds__router_edge_free (e);
 }
 
-/* Without any way of telling instances apart only a volatile writer can be mirrored */
+/* Without key hashes the instances can only be identified if the type is known. If it isn't, that
+   only matters for transient-local writers, and that data isn't forwarded. */
 CU_Test (router_edge, no_identity, .fini = test_fini, .timeout = 60)
 {
-  const struct setup s = setup ();
-  const struct test_type *type = &test_types[0];
-  for (int transient_local = 0; transient_local <= 1; transient_local++)
+  static const struct {
+    size_t type;
+    bool transient_local, register_type;
+    dds_duration_t type_timeout;
+    bool forwarded;
+  } tests[] = {
+    { 0, false, false, DDS_SECS (2), true },
+    { 0, true, false, DDS_SECS (2), true }, /* gets the type from the source */
+    { 2, true, false, DDS_SECS (2), true },
+    { 0, true, false, 0, false },           /* doesn't wait for a response */
+    { 3, false, false, DDS_SECS (2), true },
+    { 3, true, false, DDS_SECS (2), false },
+    { 3, true, true, DDS_SECS (2), true },  /* type provided by a plugin */
+    { 5, true, true, DDS_SECS (2), true }
+  };
+  struct dds_router_registry *registry = dds__router_registry_new ();
+  for (size_t i = 0; i < test_types_count; i++)
   {
-    char *topic_name = transient_local ? "transient_local" : "volatile";
+    const dds_return_t rc = dds_router_register_type (registry, test_types[i].desc);
+    CU_ASSERT_EQ_FATAL (rc, DDS_RETCODE_OK);
+  }
+  for (size_t i = 0; i < sizeof (tests) / sizeof (tests[0]); i++)
+  {
+    /* new ones each time, so that the type isn't already known */
+    if (i > 0)
+      test_fini ();
+    const struct setup s = setup ();
+    const struct test_type *type = &test_types[tests[i].type];
+    char topic_name[16];
+    (void) snprintf (topic_name, sizeof (topic_name), "topic_%d", (int) i);
     dds_qos_t *qos = dds_create_qos ();
     dds_qset_reliability (qos, DDS_RELIABILITY_RELIABLE, DDS_SECS (10));
-    dds_qset_durability (qos, transient_local ? DDS_DURABILITY_TRANSIENT_LOCAL : DDS_DURABILITY_VOLATILE);
+    dds_qset_durability (qos, tests[i].transient_local ? DDS_DURABILITY_TRANSIENT_LOCAL : DDS_DURABILITY_VOLATILE);
     dds_qset_history (qos, DDS_HISTORY_KEEP_ALL, 0);
     const dds_entity_t wr = create_writer_qos (s.app1, type, topic_name, qos);
     const dds_entity_t rd = dds_create_reader (s.app2, dds_create_topic (s.app2, type->desc, topic_name, NULL, NULL), qos, NULL);
     CU_ASSERT_GT_FATAL (rd, 0);
-    struct dds__router_edge *e = create_edge (s.router1, s.router2, topic_name, false, 1000, DDS__ROUTER_OVERFLOW_DROP_OLDEST);
+    struct dds__router_edge *e = create_edge_types (s.router1, s.router2, topic_name, false, 1000, DDS__ROUTER_OVERFLOW_DROP_OLDEST, tests[i].register_type ? registry : NULL, tests[i].type_timeout);
     dds_delete_qos (qos);
     wait_discovered (s.router2, topic_name, 1);
     start (e);
@@ -514,12 +548,75 @@ CU_Test (router_edge, no_identity, .fini = test_fini, .timeout = 60)
     apply (type, dds_write, wr, 1, 2);
     apply (type, dds_dispose, wr, 2, 0);
     wait_edge_received (e, 4);
-    test_expect (rd, type, transient_local ? "" : "1=1 1=2 2=1!");
+    test_expect (rd, type, tests[i].forwarded ? "1=1 1=2 2=1!" : "");
     const struct dds__router_bridge_stats stats = get_stats (e);
-    CU_ASSERT_EQ_FATAL (stats.no_identity, transient_local ? 4 : 0);
-    CU_ASSERT_EQ_FATAL (stats.forwarded, transient_local ? 0 : 4);
+    CU_ASSERT_EQ_FATAL (stats.no_identity, tests[i].forwarded ? 0 : 4);
+    CU_ASSERT_EQ_FATAL (stats.forwarded, tests[i].forwarded ? 4 : 0);
     dds__router_edge_free (e);
   }
+  dds__router_registry_free (registry);
+}
+
+static bool stats_waiting (void *varg)
+{
+  const struct stats_arg *arg = varg;
+  struct dds__router_edge_stats stats;
+  dds__router_edge_get_stats (arg->e, &stats);
+  return stats.waiting == arg->received && stats.bridges == arg->bridges;
+}
+
+static void wait_waiting (struct dds__router_edge *e, uint32_t waiting, uint32_t bridges)
+{
+  struct stats_arg arg = { .e = e, .received = waiting, .bridges = bridges };
+  const bool ok = test_wait_until (stats_waiting, &arg, TEST_TIMEOUT);
+  CU_ASSERT_FATAL (ok);
+}
+
+/* If a transform needs the type there is only a bridge if it is known. Else this is remembered for as
+   long as there are source writers. */
+CU_Test (router_edge, waiting_for_type, .fini = test_fini, .timeout = 60)
+{
+  static const dds_router_transform_ops_t ops = { .flags = DDS_ROUTER_NEEDS_TYPE };
+  const struct dds__router_domain_info domain = { .name = "test", .id = 0 };
+  const struct setup s = setup ();
+  struct dds_router_registry *registry = dds__router_registry_new ();
+  struct dds_router_params *component = dds__router_params_new ("Test", "test", 1);
+  struct dds__router_pipeline *pipeline;
+  dds_return_t rc = dds_router_register_transform (registry, "Test", &ops, sizeof (ops));
+  CU_ASSERT_EQ_FATAL (rc, DDS_RETCODE_OK);
+  rc = dds__router_pipeline_new (&pipeline, registry, 1, &component, &domain, &domain);
+  CU_ASSERT_EQ_FATAL (rc, DDS_RETCODE_OK);
+  const struct dds__router_edge_config config = {
+    .name = "test", .source = s.router1, .target = s.router2, .accept_topic = accept_topic,
+    .pipeline = pipeline, .registry = registry, .type_timeout = 0, /* doesn't matter if it is needed */
+    .max_samples = 1000, .overflow = DDS__ROUTER_OVERFLOW_DROP_OLDEST
+  };
+  struct dds__router_edge *e;
+  rc = dds__router_edge_new (&e, &config);
+  CU_ASSERT_EQ_FATAL (rc, DDS_RETCODE_OK);
+  start (e);
+
+  const dds_entity_t wr1 = test_create_writer (s.app1, &test_types[3], "topic", NULL);
+  wait_waiting (e, 1, 0);
+  const dds_entity_t wr2 = test_create_writer (s.app1, &test_types[3], "topic", NULL);
+  const dds_entity_t wr3 = test_create_writer (s.app1, &test_types[4], "topic", NULL);
+  wait_waiting (e, 2, 0);
+  const dds_entity_t wr4 = test_create_writer (s.app1, &test_types[0], "topic", NULL);
+  wait_waiting (e, 2, 1);
+  delete (wr1);
+  delete (wr3);
+  wait_waiting (e, 1, 1);
+  delete (wr2);
+  wait_waiting (e, 0, 1);
+  delete (wr4);
+  wait_waiting (e, 0, 0);
+  /* stopping while there still is one */
+  (void) test_create_writer (s.app1, &test_types[3], "topic", NULL);
+  wait_waiting (e, 1, 0);
+  dds__router_edge_free (e);
+  dds__router_pipeline_free (pipeline);
+  dds__router_params_free (component);
+  dds__router_registry_free (registry);
 }
 
 #define BLOB_SIZE 10000u

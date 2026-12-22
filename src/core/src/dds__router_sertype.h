@@ -14,6 +14,7 @@
 #include <stdbool.h>
 
 #include "dds/dds.h"
+#include "dds/cdr/dds_cdrstream.h"
 #include "dds/ddsi/ddsi_serdata.h"
 #include "dds/ddsi/ddsi_sertype.h"
 
@@ -99,6 +100,9 @@ const void *dds__router_serdata_payload (const struct ddsi_serdata *serdata, siz
  * @returns a new serdata, or NULL if the size is invalid
  */
 struct ddsi_serdata *dds__router_serdata_with_payload (const struct ddsi_serdata *serdata, const void *data, size_t size);
+
+/** @brief Returns whether two samples have the same key, both must have a payload that is valid for the type */
+bool dds__router_serdata_equal_key (const struct dds_cdrstream_desc *desc, const struct ddsi_serdata *a, const struct ddsi_serdata *b);
 
 #if defined (__cplusplus)
 }

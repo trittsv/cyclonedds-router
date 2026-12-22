@@ -21,7 +21,8 @@ add_library(router_objects OBJECT
   src/reader_cache.c
   src/registry.c
   src/router.c
-  src/sertype.c)
+  src/sertype.c
+  src/type.c)
 set_target_properties(router_objects PROPERTIES
   POSITION_INDEPENDENT_CODE TRUE
   C_VISIBILITY_PRESET hidden)

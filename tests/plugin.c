@@ -232,6 +232,67 @@ CU_Test (router_plugin, samples, .fini = test_fini, .timeout = 60)
   dds_router_delete (router);
 }
 
+/* Accessing the data with a type that is part of the plugin */
+CU_Test (router_plugin, typed, .fini = test_fini, .timeout = 60)
+{
+  const dds_entity_t app1 = test_create_participant (1), app2 = test_create_participant (2);
+  dds_router_t *router = start_router (TEST, "<AddOne/><AddOne/>");
+  for (size_t i = 0; i < test_types_count; i++)
+  {
+    const struct test_type *type = &test_types[i];
+    const bool supported = (strcmp (type->name, "RouterTest::Keyed") == 0 || strcmp (type->name, "RouterTestNoTypeInfo::LongKey") == 0);
+    const dds_entity_t wr = test_create_writer (app1, type, type->name, NULL);
+    const dds_entity_t rd = test_create_reader (app2, type, type->name, NULL);
+    test_wait_matched (rd, 1);
+    write (type, wr, 1, 10);
+    test_expect (rd, type, supported ? "1=12" : "");
+    if (i > 0)
+      continue;
+    const dds_return_t rc = type->apply (dds_dispose, wr, 1, 0);
+    CU_ASSERT_EQ_FATAL (rc, 0);
+    test_expect (rd, type, "1!");
+  }
+  dds_router_delete (router);
+}
+
+/* If the type is needed nothing is forwarded without knowing it */
+CU_Test (router_plugin, needs_type, .fini = test_fini, .timeout = 60)
+{
+  for (int register_types = 0; register_types <= 1; register_types++)
+  {
+    if (register_types)
+      test_fini (); /* else the types would already be known */
+    const dds_entity_t app1 = test_create_participant (1), app2 = test_create_participant (2);
+    dds_router_t *router = start_router (register_types ? "<Plugin type=\"test_plugin\" mode=\"types\"/>" : TEST, "<DropOdd/>");
+    for (size_t i = 0; i < test_types_count; i++)
+    {
+      const struct test_type *type = &test_types[i];
+      const bool known = type->has_type_info || (register_types && type->has_key);
+      const dds_entity_t wr = test_create_writer (app1, type, type->name, NULL);
+      const dds_entity_t rd = test_create_reader (app2, type, type->name, NULL);
+      if (known)
+      {
+        test_wait_matched (wr, 1);
+        test_wait_matched (rd, 1);
+      }
+      /* one at a time, because at first the reader may be a late joiner that only gets the last one */
+      for (int32_t value = 10; value <= 12; value++)
+      {
+        char expected[16];
+        (void) snprintf (expected, sizeof (expected), "%d=%d", type->has_key ? 1 : 0, (int) value);
+        write (type, wr, 1, value);
+        test_expect (rd, type, (known && value != 11) ? expected : "");
+      }
+      if (!known)
+      {
+        test_wait_matched (rd, 0);
+        test_wait_matched (wr, 0);
+      }
+    }
+    dds_router_delete (router);
+  }
+}
+
 static char messages[4096];
 
 static void collect_messages (void *arg, const dds_log_data_t *data)
@@ -254,6 +315,7 @@ CU_Test (router_plugin, errors)
     { "<Plugin type=\"x\" library=\"nonexistent.so\"/>", ROUTE (""), "can't load plugin \"x\"" },
     { "<Plugin type=\"test_plugin\" mode=\"refuse\"/>", ROUTE (""), "plugin \"test_plugin\" failed" },
     { "<Plugin type=\"test_plugin\" mode=\"unknown_flag\"/>", ROUTE (""), "requires a newer version of the router" },
+    { "<Plugin type=\"test_plugin\" mode=\"duplicate_type\"/>", ROUTE (""), "there already is a type with name \"RouterTest::Keyed\"" },
     { STD STD, ROUTE (""), "there already is a component with name \"TopicRename\"" },
     { "<Plugin type=\"std_transforms\" foo=\"1\"/>", ROUTE (""), "unknown attribute \"foo\"" },
     { STD, MESH ("<TopicRename prefix=\"x\"/>"), "TopicRename: not allowed in a mesh" },

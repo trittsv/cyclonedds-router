@@ -64,7 +64,7 @@ All elements are described in [etc/cyclonedds-router.xsd](etc/cyclonedds-router.
 
 Plugins are shared libraries with a C interface, [dds/router/plugin.h](src/core/include/dds/router/plugin.h),
 that the router loads at run time, so there is no need to build the router itself. They can drop or
-change samples (in serialized form) and change the topic and QoS of writers.
+change samples and change the topic and QoS of writers.
 [examples/plugin_c](examples/plugin_c) is a complete example:
 
 ```bash
@@ -74,6 +74,26 @@ cmake --build plugin-build
 
 `<Plugin type="size_limit"/>` loads it if the library is in the search path or next to the library of
 the router, else its path has to be specified as `library`.
+
+A plugin that includes the code `idlc` generates for a type can access the data as a C struct:
+
+```c
+static dds_router_verdict_t on_sample (void *state, dds_router_sample_t *sample)
+{
+  const void *data;
+  if (!(dds_router_sample_status (sample) & DDS_ROUTER_STATUS_DATA))
+    return DDS_ROUTER_PASS;
+  if (dds_router_sample_get (sample, &Fleet_Pose_desc, &data) != DDS_RETCODE_OK)
+    return DDS_ROUTER_DROP; /* not this type, or invalid data */
+  Fleet_Pose pose = *(const Fleet_Pose *) data;
+  pose.speed *= 3.6;
+  return dds_router_sample_set (sample, &Fleet_Pose_desc, &pose) == DDS_RETCODE_OK ? DDS_ROUTER_PASS : DDS_ROUTER_DROP;
+}
+```
+
+If a plugin works for any type it can have the router get the type from the other participants
+(`DDS_ROUTER_NEEDS_TYPE`). For participants that don't provide type information, a plugin can register
+the types (`dds_router_register_type`).
 
 ## Building
 

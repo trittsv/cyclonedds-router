@@ -24,6 +24,7 @@
 #include "dds/ddsrt/static_assert.h"
 
 #include "dds__router_sertype.h"
+#include "dds__router_type.h"
 
 #define CDR_HEADER_SIZE 4u
 
@@ -98,33 +99,18 @@ static bool keyhash_is_key (const struct dds_cdrstream_desc *desc, uint32_t xcdr
    actual_size is set to the size of the data that was used, excluding the header. */
 static enum convert_result calc_keyhash (const struct dds_cdrstream_desc *desc, enum ddsi_serdata_kind kind, const struct payload *p, ddsi_keyhash_t *keyhash, uint32_t *actual_size)
 {
-  uint16_t identifier, options;
-  memcpy (&identifier, p->data, sizeof (identifier));
-  memcpy (&options, p->data + sizeof (identifier), sizeof (options));
-  if (!DDSI_RTPS_CDR_ENC_IS_VALID (identifier))
-    return CONVERT_ERROR;
-  const bool bswap = !DDSI_RTPS_CDR_ENC_IS_NATIVE (identifier);
-  const uint32_t xcdr_version = ddsi_sertype_enc_id_xcdr_version (DDSI_RTPS_CDR_ENC_TO_NATIVE (identifier));
-  const uint32_t padding = ddsrt_fromBE2u (options) & DDS_CDR_HDR_PADDING_MASK;
-  if (p->size - CDR_HEADER_SIZE < padding)
-    return CONVERT_ERROR;
-  const uint32_t size = p->size - CDR_HEADER_SIZE - padding;
-
-  /* validating the data is required for using the other functions and changes it in place */
-  unsigned char *data = ddsrt_malloc (size > 0 ? size : 1);
-  memcpy (data, p->data + CDR_HEADER_SIZE, size);
   dds_istream_t is;
-  switch (dds_stream_normalize_to_istream (&is, data, size, bswap, xcdr_version, desc, kind == SDK_KEY, actual_size))
+  unsigned char *data;
+  switch (dds__router_cdr_normalize (desc, kind, p->data, p->size, &is, &data, actual_size))
   {
-    case DDS_STREAM_NORMALIZE_SUCCESS:
+    case DDS_RETCODE_OK:
       break;
-    case DDS_STREAM_NORMALIZE_DISCARD:
-      ddsrt_free (data);
+    case DDS_RETCODE_NO_DATA:
       return CONVERT_DISCARD;
-    case DDS_STREAM_NORMALIZE_ERROR:
-      ddsrt_free (data);
+    default:
       return CONVERT_ERROR;
   }
+  const uint32_t xcdr_version = is.m_xcdr_version;
 
   enum convert_result result = CONVERT_ERROR;
   dds_ostream_t key;
@@ -578,4 +564,15 @@ struct ddsi_serdata *dds__router_serdata_with_payload (const struct ddsi_serdata
     return NULL;
   memcpy (payload->data, data, size);
   return serdata_derive (serdata->type, (const struct opaque_serdata *) serdata, payload);
+}
+
+bool dds__router_serdata_equal_key (const struct dds_cdrstream_desc *desc, const struct ddsi_serdata *a, const struct ddsi_serdata *b)
+{
+  /* The key hash that came with the data can't be used: it isn't necessarily calculated in the same
+     way */
+  ddsi_keyhash_t ha, hb;
+  uint32_t size;
+  return calc_keyhash (desc, a->kind, ((const struct opaque_serdata *) a)->payload, &ha, &size) == CONVERT_OK &&
+    calc_keyhash (desc, b->kind, ((const struct opaque_serdata *) b)->payload, &hb, &size) == CONVERT_OK &&
+    memcmp (&ha, &hb, sizeof (ha)) == 0;
 }

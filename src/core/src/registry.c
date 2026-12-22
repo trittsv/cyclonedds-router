@@ -23,6 +23,7 @@
 #include "dds/ddsrt/string.h"
 
 #include "dds__router_registry.h"
+#include "dds__router_type.h"
 
 struct transform {
   char *name;
@@ -34,6 +35,8 @@ struct dds_router_registry {
   void **libs;
   uint32_t n_transforms;
   struct transform *transforms;
+  uint32_t n_types;
+  const dds_topic_descriptor_t **types;
 };
 
 /*** shared libraries: Cyclone has functions for this, but doesn't export them ***/
@@ -111,6 +114,7 @@ void dds__router_registry_free (struct dds_router_registry *registry)
   for (uint32_t i = 0; i < registry->n_transforms; i++)
     ddsrt_free (registry->transforms[i].name);
   ddsrt_free (registry->transforms);
+  ddsrt_free (registry->types);
   for (uint32_t i = 0; i < registry->n_libs; i++)
     lib_close (registry->libs[i]);
   ddsrt_free (registry->libs);
@@ -186,7 +190,7 @@ dds_return_t dds_router_register_transform (dds_router_registry_t *registry, con
   }
   /* The plugin may be older than the router, then any new operations are NULL. If it is newer it
      could rely on something that the router doesn't do. */
-  if (ops_size > sizeof (*ops) || (ops->flags & ~DDS_ROUTER_MODIFIES))
+  if (ops_size > sizeof (*ops) || (ops->flags & ~(DDS_ROUTER_MODIFIES | DDS_ROUTER_NEEDS_TYPE)))
   {
     DDS_ERROR ("component \"%s\" requires a newer version of the router\n", name);
     return DDS_RETCODE_UNSUPPORTED;
@@ -196,5 +200,34 @@ dds_return_t dds_router_register_transform (dds_router_registry_t *registry, con
   memset (t, 0, sizeof (*t));
   t->name = ddsrt_strdup (name);
   memcpy (&t->ops, ops, ops_size);
+  return DDS_RETCODE_OK;
+}
+
+const dds_topic_descriptor_t *dds__router_registry_find_type (const struct dds_router_registry *registry, const char *type_name)
+{
+  for (uint32_t i = 0; i < registry->n_types; i++)
+    if (strcmp (registry->types[i]->m_typename, type_name) == 0)
+      return registry->types[i];
+  return NULL;
+}
+
+dds_return_t dds_router_register_type (dds_router_registry_t *registry, const dds_topic_descriptor_t *desc)
+{
+  if (registry == NULL || desc == NULL)
+    return DDS_RETCODE_BAD_PARAMETER;
+  if (dds__router_registry_find_type (registry, desc->m_typename))
+  {
+    DDS_ERROR ("there already is a type with name \"%s\"\n", desc->m_typename);
+    return DDS_RETCODE_PRECONDITION_NOT_MET;
+  }
+  struct dds__router_type *type = dds__router_type_new (desc);
+  if (type == NULL)
+  {
+    DDS_ERROR ("type \"%s\" is invalid\n", desc->m_typename);
+    return DDS_RETCODE_BAD_PARAMETER;
+  }
+  dds__router_type_free (type);
+  registry->types = ddsrt_realloc (registry->types, (registry->n_types + 1) * sizeof (*registry->types));
+  registry->types[registry->n_types++] = desc;
   return DDS_RETCODE_OK;
 }
