@@ -86,7 +86,7 @@ dds_entity_t test_create_reader (dds_entity_t pp, const struct test_type *type, 
  * E.g. "1=10 1=11 1!". The reader is an ordinary one, therefore:
  *
  * - the instance state is the one at the time of reading, check the data before changing the state
- * - the order is only defined within an instance
+ * - the order is only defined within an instance, so only that is checked
  *
  * @param[in] rd        the reader
  * @param[in] type      type of the reader

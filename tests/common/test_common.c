@@ -9,6 +9,7 @@
 // SPDX-License-Identifier: EPL-2.0 OR BSD-3-Clause
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "dds/ddsrt/heap.h"
@@ -288,11 +289,32 @@ static bool trace_complete (void *varg)
   return trace->len >= strlen (trace->expected);
 }
 
+/* Stable sort of the space-separated samples by key */
+static void sort_by_key (char *dst, size_t size, const char *src)
+{
+  const char *samples[256];
+  size_t n = 0, len = 0;
+  for (const char *s = src; *s != 0; s += strcspn (s, " "), s += (*s == ' '))
+  {
+    CU_ASSERT_FATAL (n < sizeof (samples) / sizeof (samples[0]));
+    size_t i = n++;
+    for (; i > 0 && strtoul (samples[i - 1], NULL, 10) > strtoul (s, NULL, 10); i--)
+      samples[i] = samples[i - 1];
+    samples[i] = s;
+  }
+  dst[0] = 0;
+  for (size_t i = 0; i < n; i++)
+    len += (size_t) snprintf (dst + len, size - len, "%s%.*s", i ? " " : "", (int) strcspn (samples[i], " "), samples[i]);
+}
+
 void test_expect (dds_entity_t rd, const struct test_type *type, const char *expected)
 {
   struct trace trace = { .rd = rd, .type = type, .expected = expected, .len = 0, .str = "" };
   (void) test_wait_until (trace_complete, &trace, TEST_TIMEOUT);
   dds_sleepfor (TEST_SETTLE_TIME);
   trace_take (&trace);
-  CU_ASSERT_STREQ_FATAL (trace.str, expected);
+  char actual_sorted[sizeof (trace.str)], expected_sorted[sizeof (trace.str)];
+  sort_by_key (actual_sorted, sizeof (actual_sorted), trace.str);
+  sort_by_key (expected_sorted, sizeof (expected_sorted), expected);
+  CU_ASSERT_STREQ_FATAL (actual_sorted, expected_sorted);
 }

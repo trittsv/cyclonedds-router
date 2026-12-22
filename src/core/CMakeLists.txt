@@ -13,6 +13,7 @@ include(GenerateExportHeader)
 
 # The internal functions are not exported from the library, the tests link the objects instead
 add_library(router_objects OBJECT
+  src/bridge.c
   src/reader_cache.c
   src/router.c
   src/sertype.c)
