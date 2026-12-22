@@ -1,0 +1,39 @@
+<!--
+  Copyright(c) 2026 Contributors to the Eclipse Foundation
+
+  This program and the accompanying materials are made available under the
+  terms of the Eclipse Public License v. 2.0 which is available at
+  http://www.eclipse.org/legal/epl-2.0, or the Eclipse Distribution License
+  v. 1.0 which is available at
+  http://www.eclipse.org/org/documents/edl-v10.php.
+
+  SPDX-License-Identifier: EPL-2.0 OR BSD-3-Clause
+-->
+<!--
+  Collects the data of several robots that all use the same topics. In the target domain each has its
+  own topics and partition, e.g. topic "rt/pose" of robot1 becomes "robot1/pose".
+-->
+<CycloneDDSRouter xmlns="https://cdds.io/router/config">
+  <Plugins>
+    <Plugin type="std_transforms"/>
+  </Plugins>
+  <Domains>
+    <Domain name="robot1" id="1"/>
+    <Domain name="robot2" id="2"/>
+    <Domain name="control" id="9"/>
+  </Domains>
+  <Routes>
+    <Route name="uplink" from="robot1,robot2" to="control">
+      <Include topic="rt/*"/>
+      <TopicRename match="rt/*" replace="${source.name}/\1"/>
+      <Partition>
+        <Map from="" to="default"/>
+        <Prefix>${source.name}/</Prefix>
+      </Partition>
+      <Qos>
+        <Reliability kind="best_effort"/>
+        <Lifespan duration="500ms"/>
+      </Qos>
+    </Route>
+  </Routes>
+</CycloneDDSRouter>

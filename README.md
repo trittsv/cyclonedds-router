@@ -4,8 +4,9 @@ DDS router for [Eclipse Cyclone DDS](https://github.com/eclipse-cyclonedds/cyclo
 forwards data between DDS domains and can change topic names, partitions, QoS and content on
 the way.
 
-**Status:** early development. It forwards topics between domains without needing their types.
-Changing anything on the way and plugins are yet to come. The design is described in
+**Status:** early development. It forwards topics between domains without needing their types
+and can change topic names, partitions and QoS. The interface for plugins exists but isn't stable
+yet. The design is described in
 [docs/design](docs/design/architecture.md) (in German).
 
 ## Usage
@@ -43,8 +44,36 @@ cyclonedds-router -c examples/config/two-domains.xml
 * If the router can't keep up it discards data once the queue of a topic is full (`queue`,
   `overflow`), also if it is reliable.
 
+Elements other than `Include` and `Exclude` in a route are components that process the data in the
+order in which they are specified. They come from plugins, `std_transforms` is part of the router:
+
+```xml
+<Plugins><Plugin type="std_transforms"/></Plugins>
+...
+<Route name="uplink" from="robot1,robot2" to="control">
+  <TopicRename match="rt/*" replace="${source.name}/\1"/>
+  <Partition><Map from="" to="default"/><Prefix>${source.name}/</Prefix></Partition>
+  <Qos><Reliability kind="best_effort"/></Qos>
+</Route>
+```
+
 All elements are described in [etc/cyclonedds-router.xsd](etc/cyclonedds-router.xsd), see
 [examples/config](examples/config) for examples.
+
+## Plugins
+
+Plugins are shared libraries with a C interface, [dds/router/plugin.h](src/core/include/dds/router/plugin.h),
+that the router loads at run time, so there is no need to build the router itself. They can drop or
+change samples (in serialized form) and change the topic and QoS of writers.
+[examples/plugin_c](examples/plugin_c) is a complete example:
+
+```bash
+cmake -S examples/plugin_c -B plugin-build -DCMAKE_PREFIX_PATH=<install-location>
+cmake --build plugin-build
+```
+
+`<Plugin type="size_limit"/>` loads it if the library is in the search path or next to the library of
+the router, else its path has to be specified as `library`.
 
 ## Building
 

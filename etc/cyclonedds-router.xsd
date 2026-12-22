@@ -16,11 +16,30 @@
     <xs:annotation><xs:documentation>Configuration of the router. It can be split over multiple files.</xs:documentation></xs:annotation>
     <xs:complexType>
       <xs:choice minOccurs="1" maxOccurs="unbounded">
+        <xs:element name="Plugins" type="plugins"/>
         <xs:element name="Domains" type="domains"/>
         <xs:element name="Routes" type="routes"/>
       </xs:choice>
     </xs:complexType>
   </xs:element>
+
+  <xs:complexType name="plugins">
+    <xs:sequence>
+      <xs:element name="Plugin" minOccurs="0" maxOccurs="unbounded">
+        <xs:annotation><xs:documentation>Shared library that provides components for use in routes. It can have attributes and contents of its own.</xs:documentation></xs:annotation>
+        <xs:complexType>
+          <xs:sequence>
+            <xs:any minOccurs="0" maxOccurs="unbounded" processContents="skip"/>
+          </xs:sequence>
+          <xs:attribute name="type" type="xs:string" use="required"/>
+          <xs:attribute name="library" type="xs:string">
+            <xs:annotation><xs:documentation>Name or path of the library, by default derived from the type: router_TYPE</xs:documentation></xs:annotation>
+          </xs:attribute>
+          <xs:anyAttribute processContents="skip"/>
+        </xs:complexType>
+      </xs:element>
+    </xs:sequence>
+  </xs:complexType>
 
   <xs:complexType name="domains">
     <xs:sequence>
@@ -83,6 +102,11 @@
       <xs:element name="Exclude" type="pattern">
         <xs:annotation><xs:documentation>Topics not to forward, takes precedence over Include</xs:documentation></xs:annotation>
       </xs:element>
+      <!-- The components of the plugin std_transforms. Those of other plugins aren't known here,
+           "cyclonedds-router with the option check" checks these as well. -->
+      <xs:element name="TopicRename" type="topicRename"/>
+      <xs:element name="Partition" type="partition"/>
+      <xs:element name="Qos" type="qos"/>
     </xs:choice>
     <xs:attribute name="name" type="xs:string" use="required"/>
     <xs:attribute name="queue" type="xs:string" default="1000">
@@ -92,6 +116,86 @@
       <xs:annotation><xs:documentation>Which samples to discard if the queue is full: drop-oldest or drop-newest</xs:documentation></xs:annotation>
     </xs:attribute>
   </xs:complexType>
+
+  <xs:complexType name="topicRename">
+    <xs:annotation><xs:documentation>Changes the names of topics. Can contain the variables ${source.name}, ${source.id}, ${target.name} and ${target.id}.</xs:documentation></xs:annotation>
+    <xs:attribute name="match" type="xs:string" default="*">
+      <xs:annotation><xs:documentation>Which topics to rename, * matches any number of characters and ? a single one</xs:documentation></xs:annotation>
+    </xs:attribute>
+    <xs:attribute name="replace" type="xs:string">
+      <xs:annotation><xs:documentation>New name, \1 to \9 stand for what the first to ninth * matched</xs:documentation></xs:annotation>
+    </xs:attribute>
+    <xs:attribute name="prefix" type="xs:string"/>
+    <xs:attribute name="postfix" type="xs:string"/>
+  </xs:complexType>
+
+  <xs:complexType name="partition">
+    <xs:annotation><xs:documentation>Changes each partition of the writer: the first Map that matches replaces it, then the prefix and postfix are added. The default partition has an empty name. Variables as for TopicRename.</xs:documentation></xs:annotation>
+    <xs:choice minOccurs="1" maxOccurs="unbounded">
+      <xs:element name="Map">
+        <xs:complexType>
+          <xs:attribute name="from" type="xs:string" use="required"/>
+          <xs:attribute name="to" type="xs:string" use="required"/>
+        </xs:complexType>
+      </xs:element>
+      <xs:element name="Prefix" type="xs:string"/>
+      <xs:element name="Postfix" type="xs:string"/>
+    </xs:choice>
+  </xs:complexType>
+
+  <xs:complexType name="qos">
+    <xs:annotation><xs:documentation>Changes the QoS of the writer in the target domain, anything not specified remains the same</xs:documentation></xs:annotation>
+    <xs:choice minOccurs="0" maxOccurs="unbounded">
+      <xs:element name="Reliability">
+        <xs:complexType>
+          <xs:attribute name="kind" type="xs:string"/>
+          <xs:attribute name="max_blocking_time" type="duration"/>
+        </xs:complexType>
+      </xs:element>
+      <xs:element name="Durability">
+        <xs:complexType>
+          <xs:attribute name="kind" type="xs:string"/>
+        </xs:complexType>
+      </xs:element>
+      <xs:element name="History">
+        <xs:complexType>
+          <xs:attribute name="kind" type="xs:string"/>
+          <xs:attribute name="depth" type="xs:string"/>
+        </xs:complexType>
+      </xs:element>
+      <xs:element name="Deadline">
+        <xs:complexType>
+          <xs:attribute name="period" type="duration"/>
+        </xs:complexType>
+      </xs:element>
+      <xs:element name="LatencyBudget">
+        <xs:complexType>
+          <xs:attribute name="duration" type="duration"/>
+        </xs:complexType>
+      </xs:element>
+      <xs:element name="Lifespan">
+        <xs:complexType>
+          <xs:attribute name="duration" type="duration"/>
+        </xs:complexType>
+      </xs:element>
+      <xs:element name="Ownership">
+        <xs:complexType>
+          <xs:attribute name="kind" type="xs:string"/>
+          <xs:attribute name="strength" type="xs:string"/>
+        </xs:complexType>
+      </xs:element>
+      <xs:element name="TransportPriority">
+        <xs:complexType>
+          <xs:attribute name="value" type="xs:string"/>
+        </xs:complexType>
+      </xs:element>
+    </xs:choice>
+  </xs:complexType>
+
+  <xs:simpleType name="duration">
+    <xs:annotation><xs:documentation>Number with a unit (ns, us, ms, s, min, hr, day) or "inf"</xs:documentation></xs:annotation>
+    <xs:restriction base="xs:string"/>
+  </xs:simpleType>
 
   <xs:complexType name="pattern">
     <xs:attribute name="topic" type="xs:string" use="required">

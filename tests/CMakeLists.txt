@@ -30,6 +30,17 @@ add_cunit_executable(cunit_router
   sertype.c)
 target_link_libraries(cunit_router PRIVATE test_common router_objects)
 
+# Uses the shared library, for the plugins to use the same one
+cyclonedds_router_add_plugin(test_plugin SOURCES plugins/test_plugin.c)
+add_cunit_executable(cunit_plugin plugin.c)
+target_link_libraries(cunit_plugin PRIVATE test_common router)
+add_dependencies(cunit_plugin router_size_limit router_std_transforms router_test_plugin)
+# It loads the same library repeatedly. On macOS the address sanitizer doesn't notice that a library is
+# unloaded and then reports its global variables as duplicates.
+if(APPLE)
+  set_tests_properties(router_plugin_errors PROPERTIES ENVIRONMENT "ASAN_OPTIONS=detect_odr_violation=0")
+endif()
+
 add_test(NAME tool_version COMMAND cyclonedds-router --version)
 set_tests_properties(tool_version PROPERTIES
   PASS_REGULAR_EXPRESSION "cyclonedds-router ${PROJECT_VERSION}")
