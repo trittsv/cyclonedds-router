@@ -88,7 +88,8 @@ can be:
 
 * transforms, used in a route: these can drop or change samples and change the topic and QoS of writers
 * processors, for combining data, creating new data or changing when it is sent. They have any number of
-  inputs and outputs in any of the domains, and a timer.
+  inputs and outputs in any of the domains, and a timer. They can also connect the router to something
+  other than DDS.
 
 These plugins come with the router:
 
@@ -99,7 +100,9 @@ Merging topics and splitting them by partition is possible with routes, see
 [merge-split.xml](examples/config/merge-split.xml).
 
 [examples/plugin_c](examples/plugin_c) is a complete example of a transform and
-[examples/aggregate_c](examples/aggregate_c) of a processor, which summarizes data of several robots:
+[examples/aggregate_c](examples/aggregate_c) of a processor, which summarizes data of several robots.
+[examples/http_c](examples/http_c) sends samples to an HTTP server and writes those it gets from one,
+which requires libcurl. These are built separately from the router:
 
 ```bash
 cmake -S examples/plugin_c -B plugin-build -DCMAKE_PREFIX_PATH=<install-location>

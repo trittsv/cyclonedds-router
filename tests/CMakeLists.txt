@@ -57,6 +57,18 @@ if(APPLE)
     router_plugin_errors router_plugin_needs_type router_plugin_needs_type_plugin router_plugin_needs_type_idl router_plugin_type_map router_plugin_processor router_plugin_latest router_plugin_aggregate router_plugin_wake router_plugin_start_fails PROPERTIES ENVIRONMENT "ASAN_OPTIONS=detect_odr_violation=0")
 endif()
 
+# Uses sockets
+if(UNIX AND TARGET router_http)
+  idlc_generate(TARGET test_station_types FILES "${PROJECT_SOURCE_DIR}/examples/http_c/Station.idl")
+  add_cunit_executable(cunit_http http.c)
+  target_link_libraries(cunit_http PRIVATE test_common test_station_types router)
+  add_dependencies(cunit_http router_http)
+  if(APPLE)
+    set_tests_properties(
+      router_http_sink router_http_sink_hanging_server router_http_sink_missing_server router_http_stop router_http_source router_http_errors PROPERTIES ENVIRONMENT "ASAN_OPTIONS=detect_odr_violation=0")
+  endif()
+endif()
+
 add_test(NAME tool_version COMMAND cyclonedds-router --version)
 set_tests_properties(tool_version PROPERTIES
   PASS_REGULAR_EXPRESSION "cyclonedds-router ${PROJECT_VERSION}")

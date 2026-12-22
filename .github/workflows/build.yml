@@ -32,6 +32,11 @@ jobs:
     steps:
       - uses: actions/checkout@v6.0.2
 
+      # For examples/http_c, macOS has it already
+      - name: Install libcurl
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libcurl4-openssl-dev
+
       - name: Cache Cyclone DDS
         id: cache
         uses: actions/cache@v4

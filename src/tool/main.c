@@ -78,6 +78,8 @@ static void prepare_signals (void)
   (void) sigaddset (&stop_signals, SIGINT);
   (void) sigaddset (&stop_signals, SIGTERM);
   (void) sigprocmask (SIG_BLOCK, &stop_signals, &original_signals);
+  /* else a plugin writing to a connection that got closed would terminate the router */
+  (void) signal (SIGPIPE, SIG_IGN);
 }
 
 static void wait_signal (void)
