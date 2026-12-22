@@ -58,9 +58,9 @@ Ziel: Das riskanteste Stück zuerst klären, bevor eine öffentliche API festgel
 
 | AP | Inhalt | Abnahme | Größe |
 |---|---|---|---|
-| 1.1 Reader-Cache | `ddsi_rhc_ops` (store, unregister_wr, relinquish_ownership, set_qos, free) und die nötigen `dds_rhc_ops`. FIFO mit Statusbits, Writer-GUID, Zeitstempel, Partitionen. Begrenzter Puffer mit Strategie bei Überlauf, nimmt gegenüber Cyclone immer an. Verlust eines Writers als Ereignis in derselben Reihenfolge wie Daten. Eigene Writer werden pro Sample über die GUID verworfen | T1 und T2 am Eingang | L |
+| 1.1 Reader-Cache | `ddsi_rhc_ops` (store, unregister_wr, relinquish_ownership, free, get_state) und die nötigen `dds_rhc_ops`. FIFO mit Statusbits, Writer-GUID, Zeitstempel. Begrenzter Puffer mit Strategie bei Überlauf, nimmt gegenüber Cyclone immer an. Verlust eines Writers als Ereignis in derselben Reihenfolge wie Daten. | T1 und T2 am Eingang | L |
 | 1.2 Opaque-Sertype | `ddsi_sertype_ops` und `ddsi_serdata_ops`: Payload durchreichen, Key aus Keyhash (falls vorhanden), optional die Key-Funktionen eines Typ-Deskriptors | T2 mit und ohne Keyhash, mit und ohne Typ | L |
-| 1.3 Minimale Bridge | Ein Participant pro Domain, Reader mit `DDS_IGNORELOCAL_PARTICIPANT`, ein gespiegelter Writer pro Quell-Writer (QoS übernehmen), Weiterleitung per `dds_forwardcdr`, Spiegel löschen, wenn das Verlust-Ereignis in der Queue an der Reihe ist. Samples unbekannter Writer warten begrenzt auf die Discovery. `TRANSIENT_LOCAL` ohne Identität ablehnen | T1 Ende-zu-Ende, T3, T10 | M |
+| 1.3 Minimale Bridge | Ein Participant pro Domain, Reader mit `DDS_IGNORELOCAL_PARTICIPANT`, ein gespiegelter Writer pro Quell-Writer (QoS übernehmen), Weiterleitung per `dds_forwardcdr`, eigene Writer über die GUID verwerfen, Spiegel löschen, wenn das Verlust-Ereignis in der Queue an der Reihe ist. Samples unbekannter Writer warten begrenzt auf die Discovery. `TRANSIENT_LOCAL` ohne Identität ablehnen | T1 Ende-zu-Ende, T3, T10 | M |
 | 1.4 Queue und Worker pro Kante | Begrenzte Queue, ein Worker-Thread (`ddsrt`), `drop-oldest`, `drop-newest`, `block` | T4 | M |
 | 1.5 Messungen | Zahl der Entities und Speicher bei der Spiegelung pro Writer (z. B. 10, 100, 1000 Quell-Writer), Durchsatz und Latenz auf einer Kante | Zahlen im Spike-Bericht | S |
 | 1.6 Spike-Bericht | `docs/design/spike-report.md`: Ergebnisse, Messungen, Entscheidungen, nötige Änderungen an der Architektur | Bericht liegt vor | S |
@@ -70,8 +70,16 @@ Ziel: Das riskanteste Stück zuerst klären, bevor eine öffentliche API festgel
 - **Ein Sertype genügt** für beide Fälle, mit und ohne Typ. Identität ist immer der 16-Byte-Keyhash: empfangen, aus dem Typ berechnet oder eine Ersatznummer. Der berechnete stimmt mit dem von Cyclone überein.
 - **Weitergabe an eine andere Domain:** Cyclones eigene Umwandlung verliert den Keyhash. Der Router wandelt deshalb selbst um und teilt dabei die Payload, statt sie zu kopieren.
 - **Dispose nur per Keyhash:** weiterleitbar, wenn der Typ bekannt und der Key kurz ist. Sonst meldet das Sample, dass es keine Payload hat, und die Bridge zählt es.
-- **Noch offen:** Dispose und Unregister am Eingang. Cyclones Standard-Cache gibt dafür keine Payload zurück, das prüft erst AP 1.1.
 - **PSMX** (Shared Memory) wird nicht unterstützt.
+
+**Stand AP 1.1:** Umgesetzt in `src/core/src/reader_cache.c`. T1 und T2 am Eingang sind grün. Ergebnisse:
+
+- **Statusbit-Modell:** Jede Operation ist ein eigenes Ereignis mit Art (Daten oder nur Key), Statusbits und Quell-Zeitstempel. Dispose und Unregister kommen mit dem serialisierten Key an. Der Verlust eines Writers ist ein Ereignis ohne Sample.
+- **Pufferverhalten:** Der Cache nimmt immer an, `drop-oldest` oder `drop-newest`, Verluste werden gezählt. Es gibt keine Duplikate.
+- **Abholen:** Der Worker wartet mit einem normalen Waitset auf `DATA_AVAILABLE` und holt die Ereignisse direkt aus dem Cache. `dds_take` unterstützt er nicht, weil das weder Writer-GUID noch Statusbits liefert.
+- **Speicher:** Ohne Keyhash und Typ blieb er bei 60.000 wechselnden Keys praktisch konstant.
+- **Verschoben nach AP 1.3:** eigene Writer verwerfen und Partitionen zuordnen. Der Cache kennt nur die GUID, und die Bridge schlägt sie ohnehin nach.
+- **Grenze der Quelle:** Ein Writer mit `KEEP_LAST` darf ein Sample ersetzen, bevor es übertragen ist. Der Router sieht es dann nie.
 
 ### Gate G1
 
