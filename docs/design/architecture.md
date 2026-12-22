@@ -204,9 +204,12 @@ Processors sind für alles, was mit Routen nicht geht: Daten verrechnen, neue Da
 
 **Adapter: Datensenken und Datenquellen außerhalb von DDS** (HTTP, MQTT, Datenbank, Datei). Dafür braucht der Kern keine eigene Schnittstelle, ein Adapter ist ein Processor in einem Plugin:
 
-- **Senke (DDS → außen):** ein Processor ohne `Output`. `on_sample` bekommt jedes Sample, serialisiert oder als C-Struct. Das geht heute schon. `on_sample` darf aber nicht auf das Netz warten, denn solange stehen alle Inputs dieses Processors. Das Plugin muss also kopieren (`dds_router_sample_copy`) und in einem eigenen Thread senden.
-- **Quelle (außen → DDS):** ein Processor ohne `Input`, der mit `dds_router_output_write` schreibt. Heute geht das nur aus den Callbacks, also im Takt des Timers. Es fehlt eine Möglichkeit, den Processor aus einem Thread des Plugins zu wecken.
-- **Geplant (AP 3.7):** eine Funktion zum Wecken, eine begrenzte Warteschlange als Hilfe für Plugins und ein HTTP-Beispiel. HTTP selbst kommt nie in den Kern.
+- **Senke (DDS → außen):** ein Processor ohne `Output`. `on_sample` bekommt jedes Sample, serialisiert oder als C-Struct. Es darf nicht auf das Netz warten, denn solange stehen alle Inputs dieses Processors. Das Plugin reicht die Daten deshalb an einen eigenen Thread weiter, der sendet.
+- **Quelle (außen → DDS):** ein Processor ohne `Input`. Ein Thread des Plugins empfängt und ruft `dds_router_processor_wake` auf, der Router ruft daraufhin `on_wake` auf, und dort schreibt das Plugin mit `dds_router_output_write`.
+- **Wecken:** `dds_router_processor_wake` ist die einzige Funktion, die jeder Thread aufrufen darf. Sie wartet nie auf eine Funktion des Plugins, darf also auch mit gehaltenem Lock des Plugins aufgerufen werden. Mehrere Aufrufe können zu einem `on_wake` zusammenfallen.
+- **Starten:** Threads und Verbindungen gehören in `start`. Beim Prüfen der Konfiguration wird es nicht aufgerufen, im Gegensatz zu `create`.
+- **Warteschlange:** Der Kern bietet keine an. Was hineingehört (Struktur, JSON, CDR) und was bei Überlauf passiert, hängt vom Plugin ab, und ein Ringpuffer sind wenige Zeilen, siehe Beispiel.
+- **Beispiel:** `examples/http_c` mit `HttpSink` und `HttpSource`, auf Basis von libcurl. Ist der Server langsam oder weg, versucht die Senke es weiter und verwirft die ältesten Samples, sobald ihre Warteschlange voll ist. HTTP selbst kommt nie in den Kern.
 - **Format:** Ein Plugin mit eigenem Typ baut sein JSON selbst. JSON für beliebige Typen braucht den generischen Feldzugriff (Abschnitt 10).
 
 **`Merge` und `Split` sind keine Processors.** Mit Routen geht beides besser, weil jeder Quell-Writer seinen Spiegel behält und damit Dispose, Unregister, Liveliness und Ownership stimmen. Zusammenführen: `from` mit mehreren Domains und `TopicRename`. Aufteilen: `<Partition unmatched="drop">` mit den gewünschten Partitionen, oder ein eigener Transform, der nach Inhalt verwirft. Siehe `examples/config/merge-split.xml`.
@@ -375,6 +378,8 @@ typedef struct dds_router_processor_ops {
   void (*on_sample) (void *state, const dds_router_input_t *input, dds_router_sample_t *sample);
   void (*on_source_lost) (void *state, const dds_router_input_t *input, dds_instance_handle_t writer);
   void (*on_timer) (void *state);
+  dds_return_t (*start) (void *state);
+  void (*on_wake) (void *state);
 } dds_router_processor_ops_t;
 ```
 
@@ -491,7 +496,7 @@ cyclonedds-router/
 │   │   └── admin/
 │   └── tool/                   # cyclonedds-router (main.c)
 ├── etc/cyclonedds-router.xsd   # nur Kern-Elemente, Plugins liefern Fragmente
-├── examples/{config/, plugin_c/, types_plugin/}
+├── examples/{config/, plugin_c/, aggregate_c/, http_c/}
 ├── tests/                      # CUnit + ctest, Integrationstests mit mehreren Domains
 └── docs/                       # Sphinx
 ```
@@ -590,7 +595,7 @@ Stand der Recherche: 2026-12. Einträge mit „?“ sind nicht verifiziert und v
 | Feldtransformation per Konfiguration | ja, Plugin (Phase 3) | ja (Field Transformation) | nein | nein | nein |
 | Transform-Plugins | C-API | C/C++ | nein | nein | nein |
 | Processors n→m (Aggregation, Split, Join) | ja, Plugins | ja | nein | nein | nein |
-| Nicht-DDS-Anbindung | ja, als Plugin (Phase 2) | ja (Adapter) | nein | ja (über Zenoh) | nein |
+| Nicht-DDS-Anbindung | ja, als Plugin | ja (Adapter) | nein | ja (über Zenoh) | nein |
 | n:m / Mesh | ja | ja | ja (alle an alle) | über das Zenoh-Netz | 1:1 pro Bridge |
 | WAN / NAT | über Cyclone-Config | ja | ja | Kernstärke | nein |
 | Threading | Worker pro Kante | Sessions, konfigurierbar | intern | intern | nein |

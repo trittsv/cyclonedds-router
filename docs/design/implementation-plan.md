@@ -163,7 +163,7 @@ Parallelisierbar nach 2.3: 2.4 und 2.5. Nach 2.5: 2.6 und 2.7.
 | 3.4 Statische Routen | `<Topic>` legt Reader und Writer ohne Discovery an, der Typ kommt aus `<TypeMap>` | Integrationstest `TRANSIENT_LOCAL` | S |
 | 3.5 Hot-Reload | Diff zwischen alter und neuer Konfiguration, nur betroffene Routen neu aufbauen. Auslöser: SIGHUP und der Hook für das Admin-Plugin | Test: Route hinzufügen, ändern und entfernen ohne Unterbrechung der anderen | M |
 | 3.6 `admin`-Plugin, Statistik | Statistik-Topics aus den Zählern des Kerns, eigene IDL des Plugins | Integrationstest | S |
-| 3.7 Adapter (Datensenken und -quellen) | Processor aus einem Thread des Plugins wecken, begrenzte Warteschlange als Hilfe für Plugins, Beispiel `examples/http_c/`: Samples per HTTP senden und empfangene Daten nach DDS schreiben (Architektur 6.4). HTTP nur im Plugin, nicht im Kern | Integrationstest mit lokalem HTTP-Server. Ist dieser langsam oder weg, laufen Inputs und andere Routen ungestört weiter | M |
+| 3.7 Adapter (Datensenken und -quellen) | Erledigt, siehe unten | Integrationstest mit lokalem HTTP-Server. Ist dieser langsam oder weg, laufen Inputs und andere Routen ungestört weiter | M |
 
 **Stand AP 3.1:** Umgesetzt in `src/core/src/idl.c` und `registry.c`. Ergebnisse:
 
@@ -179,6 +179,15 @@ Parallelisierbar nach 2.3: 2.4 und 2.5. Nach 2.5: 2.6 und 2.7.
 - Nicht Teil davon: `Aggregate`, `Join` und `Split` nach Feldern ohne eigenes Plugin. Sie warten auf den generischen Feldzugriff (Architektur 10).
 - Ein Best-Effort-Writer an einem Output entsteht erst mit dem ersten weitergeleiteten Sample. Leser, die ihn noch nicht kennen, können dieses verpassen.
 - Statistikzähler der Processors sind noch nicht abrufbar (kommt mit dem Admin-Plugin).
+
+**Stand AP 3.7:** Umgesetzt in `src/core/src/processor.c` und `examples/http_c`. Ergebnisse:
+
+- Der Kern hat nur zwei Callbacks (`start`, `on_wake`) und eine Funktion (`dds_router_processor_wake`) dazubekommen. Die geplante Warteschlange ist im Beispiel statt im Kern, Begründung in Architektur 6.4.
+- Getestet mit einem Server, der nicht antwortet, und einem, der keine Verbindungen annimmt: Eine Route mit demselben Topic liefert währenddessen alle Samples. Danach kommen das erste und die neuesten an, so viele, wie in die Warteschlange passen.
+- Ein Sample kann doppelt ankommen, wenn die Verbindung vor der Antwort abbricht. Dispose und Unregister sendet das Beispiel nicht.
+- Beim Beenden bricht das Beispiel eine laufende Anfrage ab, das dauert bis zu etwa einer Sekunde. Noch nicht gesendete Samples gehen dabei verloren.
+- Das Beispiel braucht libcurl. Fehlt es, werden das Beispiel und seine Tests nicht gebaut. Die Tests gibt es nur für Unix.
+- Der Router ignoriert `SIGPIPE`, sonst könnte eine Bibliothek in einem Plugin ihn beenden, wenn die Gegenseite die Verbindung schließt.
 
 ## 7. Phase 4: Release 0.3
 
