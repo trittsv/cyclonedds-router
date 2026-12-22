@@ -509,7 +509,7 @@ CU_Test (router_edge, no_identity, .fini = test_fini, .timeout = 60)
     { 0, false, false, DDS_SECS (2), true },
     { 0, true, false, DDS_SECS (2), true }, /* gets the type from the source */
     { 2, true, false, DDS_SECS (2), true },
-    { 0, true, false, 0, false },           /* doesn't wait for a response */
+    { 0, true, false, 0, false },           /* doesn't request it */
     { 3, false, false, DDS_SECS (2), true },
     { 3, true, false, DDS_SECS (2), false },
     { 3, true, true, DDS_SECS (2), true },  /* type provided by a plugin */

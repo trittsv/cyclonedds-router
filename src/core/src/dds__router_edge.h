@@ -46,7 +46,7 @@ struct dds__router_edge_config {
   const struct dds__router_sink *sink; /* gets the data instead of the target, NULL if none. Must remain valid. */
   bool needs_type; /* whether the sink needs to know the type */
   const struct dds_router_registry *registry;  /* for types from plugins and IDL files, NULL if none */
-  dds_duration_t type_timeout; /* after which data is forwarded without knowing the type, unless a transform needs it */
+  dds_duration_t type_timeout; /* after which data is forwarded without knowing the type, unless a transform needs it. 0 for not requesting it. */
   bool no_keyhash;      /* see dds__router_bridge_config */
   uint32_t max_samples; /* for each bridge */
   enum dds__router_overflow overflow;

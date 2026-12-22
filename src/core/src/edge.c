@@ -365,7 +365,9 @@ static void require_bridge (struct dds__router_edge *e, dds_instance_handle_t wr
     const struct bridge_node *bn = e->bridges;
     while (bn != NULL && !dds__router_writer_group_equal (dds__router_bridge_group (bn->bridge), &group))
       bn = bn->next;
-    if (bn == NULL && !is_waiting (e, &group) && !try_add_bridge (e, &group, true, e->config.type_timeout == 0))
+    /* without waiting for a response there is no point in a request */
+    const bool wait = e->needs_type || e->config.type_timeout > 0;
+    if (bn == NULL && !is_waiting (e, &group) && !try_add_bridge (e, &group, wait, !wait))
       add_waiting (e, &group);
     else
       dds__router_writer_group_fini (&group);
