@@ -125,7 +125,7 @@ Fällt G1 negativ aus, wird zuerst die Architektur angepasst, bevor Phase 2 begi
 | 2.6 `std-transforms` | `TopicRename`, `Partition` (Map, Prefix, Postfix), `Qos` als eigene Plugin-Bibliothek, inklusive XSD-Fragment | 2.5 | Integrationstests je Komponente, Partition-Beispiel aus den Anforderungen | M |
 | 2.7 CLI | `cyclonedds-router -c <quelle>` (mehrfach möglich, Datei oder Inline-XML wie bei `CYCLONEDDS_URI`, aber ohne Umgebungsvariable), `--check` (nur validieren), Log-Level, sauberes Beenden bei SIGINT/SIGTERM, Exit-Codes | 2.1 | Smoke-Test in der CI | S |
 | 2.8 Beispiele und Doku | `examples/config/` (die Szenarien aus den Anforderungen), `examples/plugin_c/`, Sphinx-Gerüst, Benutzerhandbuch für Konfiguration und Plugin-API | 2.6, 2.7 | Beispiele laufen in der CI | M |
-| 2.9 Release 0.1 | Umgesetzt, siehe unten. Offen: Lauf auf GitHub, erst der zeigt, ob Linux und Windows funktionieren | alle | Pakete bauen auf allen drei Plattformen | S |
+| 2.9 Release 0.1 | Umgesetzt, siehe unten. Offen: Pakete für macOS auf GitHub bauen, Release veröffentlichen | alle | Pakete bauen auf allen drei Plattformen | S |
 
 **Stand AP 2.9:** Umgesetzt in `scripts/package.sh`, `scripts/test-package.sh` und `.github/workflows/package.yml`. Ergebnisse:
 
@@ -134,7 +134,7 @@ Fällt G1 negativ aus, wird zuerst die Architektur angepasst, bevor Phase 2 begi
 - Gebaut wird unter Linux auf Ubuntu 22.04, damit die Pakete auch auf anderen Distributionen laufen (ab glibc 2.35).
 - Ein Tag `v<Version>` erzeugt den Entwurf eines Releases mit Prüfsummen. Veröffentlichen muss ihn ein Mensch.
 - Die macOS-Programme sind nicht mit einer Apple-Entwickler-ID signiert, macOS warnt deshalb nach dem Herunterladen.
-- Lokal geprüft ist nur das macOS-Paket. Unter Windows gibt es keine HTTP-Tests, und Compiler-Warnungen sind dort noch keine Fehler.
+- Auf GitHub laufen die Tests unter Linux (auch mit Address- und Thread-Sanitizer) und Windows, ebenso Bau und Test der Pakete dafür. Das macOS-Paket ist nur lokal geprüft, weil für macOS oft kein Runner frei war. Unter Windows gibt es keine HTTP-Tests, und Compiler-Warnungen sind dort noch keine Fehler.
 
 **Stand AP 2.4:** Umgesetzt in `src/core/src/type.c` und `edge.c`, dazu aus AP 3.1 die Types-Plugins und der typisierte Zugriff. Ergebnisse:
 
@@ -148,7 +148,7 @@ Fällt G1 negativ aus, wird zuerst die Architektur angepasst, bevor Phase 2 begi
 **Stand AP 2.5 und 2.6:** Umgesetzt in `src/core/src/{params,registry,pipeline}.c`, `src/plugins/std_transforms` und `examples/plugin_c`. Topic-Namen, Partitionen und QoS lassen sich per Konfiguration ändern, eigene Plugins können Writer und Samples verwerfen und serialisierte Daten ändern. Ergebnisse:
 
 - Der Spiegel bekommt ein eigenes Topic, denn eine Komponente kann den Namen pro Quell-Writer unterschiedlich setzen.
-- Cyclone exportiert `ddsrt_dlopen`/`ddsrt_dlsym` nicht. Der Router hat dafür rund 50 Zeilen eigenen Code, die Windows-Variante ist ungetestet.
+- Cyclone exportiert `ddsrt_dlopen`/`ddsrt_dlsym` nicht. Der Router hat dafür rund 50 Zeilen eigenen Code, die Windows-Variante läuft in der CI.
 - `--check` lädt auch die Plugins und prüft deren Parameter.
 - Statt Regex gibt es Muster mit `*` und `?` (Architektur 7.2).
 - Noch offen: Einfrieren der ABI, Prüfung der XSD für Elemente fremder Plugins.
@@ -158,7 +158,7 @@ Fällt G1 negativ aus, wird zuerst die Architektur angepasst, bevor Phase 2 begi
 - 2.1: Prüfung der Security-Policy, `queue` und `overflow` sind noch nicht pro Topic einstellbar
 - 2.2: Filter auf Typ- und Partitionsnamen
 - 2.3: Fan-in-Regel `instances="shared"`. Bis dahin teilen sich mehrere Quellen im selben Ziel-Topic die Instanzen ohne Warnung
-- 2.7: Windows-Teil (Signalbehandlung) ist geschrieben, aber nie gebaut worden
+- 2.7: Windows-Teil (Signalbehandlung) wird gebaut, das Beenden mit Strg+C ist aber nicht getestet
 
 Parallelisierbar nach 2.3: 2.4 und 2.5. Nach 2.5: 2.6 und 2.7.
 
