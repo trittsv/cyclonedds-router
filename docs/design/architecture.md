@@ -148,14 +148,14 @@ Jede Komponente deklariert per Flag, ob sie einen Typ braucht (`NEEDS_TYPE`), ih
 - Reicht die Payload inklusive Encapsulation-Header (XCDR1/2, Endianness) durch und übernimmt die Data-Representation-QoS der Quelle.
 - Bei dispose und unregister werden die Bytes des serialisierten Keys und die Statusbits unverändert weitergereicht.
 - Ob ein Topic einen Key hat, erkennt der Router an der RTPS-EntityId des Writers: `0x02` heißt mit Key, `0x03` ohne Key.
-- Ein `PID_KEY_HASH` auf der Leitung wird, wenn vorhanden, als Instanz-Identität genutzt und weitergegeben.
+- Ein `PID_KEY_HASH` auf der Leitung wird, wenn vorhanden, als Instanz-Identität genutzt und weitergegeben. Die Router-Reader fordern ihn an, Cyclone-Quellen senden ihn dann immer. Der Fall ohne Keyhash betrifft also nur andere Implementierungen.
 - Ist ein Typ bekannt, bekommt derselbe Sertype die Key-Funktionen des Typs (Keyhash berechnen, Key-Bytes extrahieren). Es gibt keinen zweiten, typisierten Datenpfad.
 
 | Fall | Verhalten |
 |---|---|
 | Topic ohne Key | Korrekt |
 | Topic mit Key, Keyhash vorhanden | Instanzen sind über den Keyhash unterscheidbar. Einschränkung: Ein Dispose oder Unregister, das nur per Keyhash signalisiert wird, kann bei langen Keys (MD5-Keyhash) nicht an Reader weitergegeben werden, die die serialisierten Key-Bytes brauchen. Das wird geloggt und gezählt |
-| Topic mit Key, kein Keyhash, kein Typ | Weiterleiten inklusive dispose/unregister ist korrekt, solange der Puffer reicht: Der Reader-Cache verdrängt nicht pro Instanz. Komponenten, die eine Instanzidentität brauchen (`per="instance"`, `Latest`, Split nach Key), werden für diese Kante abgelehnt |
+| Topic mit Key, kein Keyhash, kein Typ | Weiterleiten inklusive dispose/unregister ist korrekt, solange der Puffer reicht: Der Reader-Cache verdrängt nicht pro Instanz. Cyclone selbst braucht trotzdem für jedes Sample eine Instanz, deshalb bekommt jedes eine eigene Ersatznummer. Der Ziel-Writer kann damit keine Historie pro Instanz führen: Er läuft mit `KEEP_ALL`, und eine Quelle mit `TRANSIENT_LOCAL` oder höher wird mit Fehlermeldung abgelehnt. Komponenten, die eine Instanzidentität brauchen (`per="instance"`, `Latest`, Split nach Key), werden für diese Kante abgelehnt |
 
 Die Einstufung „korrekt“ gilt erst, wenn die Abnahmetests aus Abschnitt 13 für den jeweiligen Fall grün sind.
 
@@ -174,6 +174,8 @@ Die Einstufung „korrekt“ gilt erst, wenn die Abnahmetests aus Abschnitt 13 f
 - **Reader:** einer pro (Quelldomain, Topic, Typ, Partition-Set, QoS-Gruppe). Er wird von allen Kanten dieser Quelle gemeinsam genutzt (Fan-out). Serdata wird über einen Referenzzähler geteilt.
 - **Writer:** **einer pro Quell-Writer und Kante**, der den Quell-Writer spiegelt. Er übernimmt dessen QoS (danach wirken Overrides aus Plugins), auch Ownership-Strength und `WRITER_DATA_LIFECYCLE`. Verschwindet der Quell-Writer, wird der Spiegel gelöscht. Unregister bzw. Dispose der Instanzen erledigt dann Cyclone. Das kostet mehr Entities, erspart aber jede eigene Logik für Lebenszyklus, Liveliness und Ownership.
 - **Quellzuordnung:** Jedes Sample trägt die Writer-GUID seiner Quelle und geht an genau deren Spiegel. Matchen mehrere Router-Reader dieselbe Publikation (überlappende Partitionen, Wildcards), nimmt der Reader-Cache nur die Kopie über den zugewiesenen Reader an.
+- **Unbekannter Quell-Writer:** Der Reader-Cache erfährt nur die GUID, nicht Partition oder QoS. Daten können eintreffen, bevor die Discovery den Writer verarbeitet hat. Solche Samples warten begrenzt auf die Zuordnung, danach werden sie verworfen und gezählt. Eine fehlende Zuordnung gilt nie als Default-Partition. Einmal zugeordnete Samples behalten ihre Metadaten, auch wenn der Writer verschwindet.
+- **Verschwundener Quell-Writer:** Das Löschen des Spiegels wird als Ereignis hinter die noch wartenden Samples dieses Writers in die Queue gestellt. Sonst würde ein altes Sample eine schon abgemeldete Instanz wieder anlegen. Kommt der Writer zurück, bekommt er einen neuen Spiegel, ebenfalls in dieser Reihenfolge.
 - **Fan-in:** Würden Spiegel aus verschiedenen Quelldomains im selben Ziel-Topic und derselben Ziel-Partition landen, teilen sie sich die DDS-Instanzen: Eine Instanz hängt an Topic und Key, nicht am Writer. Das ist nur erlaubt, wenn die Route `instances="shared"` setzt. Ohne diese Angabe verweigert der Kern die zweite Bridge mit einer Fehlermeldung. Trennen lassen sich die Quellen über die Konfiguration, z. B. mit `${source.name}` in Topic oder Partition. Eine Key-Umschreibung gibt es nicht.
 - **Loop-Schutz:** Alle Router-Endpoints einer Domain gehören zum selben Participant, und alle Router-Reader nutzen `DDS_IGNORELOCAL_PARTICIPANT`. Damit matchen sie die eigenen Writer nicht. Zusätzlich verwirft der Reader-Cache jedes Sample, dessen Writer-GUID zu einem eigenen Writer gehört. Das kostet nur einen Lookup.
 - **Zeitstempel:** Der Quell-Zeitstempel bleibt erhalten, damit `DESTINATION_ORDER BY_SOURCE` am Ziel funktioniert.
@@ -181,6 +183,7 @@ Die Einstufung „korrekt“ gilt erst, wenn die Abnahmetests aus Abschnitt 13 f
 ### 6.3 Kanten-Queues und Threading
 
 - **Jede Kante hat eine begrenzte Queue und einen Worker.** Eine langsame Zieldomain blockiert damit nie andere Kanten. Strategie bei Überlauf: `drop-oldest` (Standard), `drop-newest` oder `block`. `block` ist nur erlaubt, wenn die Quelle eine einzige Kante hat. Drops werden gezählt.
+- **Der Reader-Cache nimmt immer an.** Lehnt er ein Sample ab, stellt Cyclone es je nach internem Pfad endlos erneut zu oder verliert es ohne Meldung. Ist der Eingangspuffer voll, entscheidet deshalb der Cache selbst nach seiner Strategie und zählt die Verluste getrennt von denen der Kanten.
 - **Komponenten-Instanzen gehören zu genau einer Kante** und werden nur von deren Worker aufgerufen. Plugins brauchen deshalb keine eigene Synchronisierung, und es gibt kein Sessions- oder Thread-Pool-Konzept.
 - **Processors** haben einen eigenen Worker pro Instanz. Ihre Callbacks laufen nie gleichzeitig.
 - **Discovery und `on_endpoint`** laufen auf einem eigenen Thread.
@@ -437,7 +440,8 @@ Was allgemein nützlich ist, soll in Cyclone entstehen und nicht im Router. Bis 
 | Beitrag | Nutzen über den Router hinaus | Übergang im Router |
 |---|---|---|
 | **Reader, der jede Operation liefert** (Option oder stabile öffentliche RHC-Schnittstelle) | Recorder, Bridges, Logging-Werkzeuge | Eigener RHC über `dds_create_reader_rhc`, möglichst dünn |
-| **Empfangenen Keyhash an einen eigenen Sertype durchreichen** | alle eigenen Sertypes (z. B. Bindings für andere Sprachen) | Opaque ohne Keyhash (Einschränkungen nach 5.3) |
+| **Keyhash für eigene Sertypes:** `ddsi_serdata_keyhash_from_fragchain` exportieren. Einem Sertype erlauben, keinen Keyhash zu liefern | alle eigenen Sertypes (z. B. Bindings für andere Sprachen) | Offset direkt aus `ddsi_rdata` lesen (Struktur ist im installierten Header). Ist der Key unbekannt, wird die Ersatznummer gesendet |
+| **Im Header deklarierte Funktionen exportieren:** `ddsrt_dlopen`, `ddsrt_expand_vars` | Plugins und Werkzeuge außerhalb von Cyclone | Kleine eigene Funktionen |
 | **Generischer Feldzugriff bzw. DynamicData in C** über das TypeObject | Werkzeuge, Bindings, Content-Filter | Keiner. `std-field` und Feldfilter warten darauf, Plugins können solange typisiert über `sample_as` arbeiten |
 | **Topic-Deskriptor aus IDL zur Laufzeit** als Bibliotheksfunktion (libidl + Dynamic Types) | Werkzeuge, Bindings für Skriptsprachen | Kleiner Adapter im Type Resolver |
 
@@ -510,15 +514,15 @@ Die Tests stammen überwiegend aus dem [Review](architecture-review.md) und lauf
 | Test | Szenario | Erwartung |
 |---|---|---|
 | T1 Lifecycle | Router-Worker pausieren. Dann bei zuverlässiger Übertragung write → dispose → write für denselben Key, außerdem Write-Dispose und Unregister einspeisen | Am Eingang und vor dem Schreiben stimmen Key, Statusbits, Reihenfolge und Quell-Zeitstempel überein. Ein Ziel-Reader sieht den korrekten Endzustand, `BY_SOURCE` funktioniert |
-| T2 Instanzen | `KEEP_LAST(1)`: A1, B1, A2, Dispose(B), mit und ohne Inline-Keyhash. Zusätzlich ein Dispose nur per Hash mit langem Key | Am Eingang wird keine Instanz verdrängt. Live-Reader und spät beitretender Reader werden getrennt ausgewertet. Die Einschränkung beim MD5-Keyhash wird gezählt. Bei vollem Puffer ist das konfigurierte Verhalten messbar |
+| T2 Instanzen | `KEEP_LAST(1)`: A1, B1, A2, Dispose(B), mit und ohne Inline-Keyhash. Zusätzlich ein Dispose nur per Hash mit langem Key | Am Eingang wird keine Instanz verdrängt. Live-Reader und spät beitretender Reader werden getrennt ausgewertet. Die Einschränkung beim MD5-Keyhash wird gezählt. Bei vollem Puffer ist das konfigurierte Verhalten messbar. Am Ausgang kommen alle vier Operationen an, am Ziel ist A mit A2 aktiv und B disposed. Mit vielen wechselnden Keys ohne Keyhash wächst der Speicher nach dem Leeren nicht. `TRANSIENT_LOCAL` ohne Keyhash und Typ wird abgelehnt |
 | T3 Rückkopplung | In A und B je ein externer Writer, beide gematcht. Genau ein Sample in A senden. Danach mit drei Domains im Mesh wiederholen | Das Sample kommt in B genau einmal an, in A gibt es keine Kopie. Die Schreibzähler bleiben danach ohne neue Eingaben stehen |
-| T4 Backpressure | Fan-out auf zwei Kanten, eine Zieldomain wird künstlich gebremst | Die schnelle Kante wird nicht verzögert. Die langsame verwirft nach ihrer Strategie und zählt die Drops |
+| T4 Backpressure | Fan-out auf zwei Kanten, eine Zieldomain wird künstlich gebremst | Die schnelle Kante wird nicht verzögert. Die langsame verwirft nach ihrer Strategie und zählt die Drops. Wird ein Schreibaufruf auf der einen Kante festgehalten, kommen auf der anderen alle danach gesendeten Samples in Reihenfolge an. Bei vollem Eingangspuffer gibt es keine Duplikate |
 | T5 Typprüfung | Quelle ohne TypeInformation, in einer anderen Domain ein gleichnamiger, inkompatibler Typ | Ohne `<TypeMap>` gibt es keinen typisierten Zugriff. Mit `<TypeMap>` gilt der zugeordnete Typ |
-| T6 Quellzuordnung und Fan-in | Überlappende Partitionen und Wildcards. Fan-in aus zwei Quellen ins selbe Topic und dieselbe Partition, mit und ohne `instances="shared"` | Pro Kante kommt nur eine Kopie an. Ohne `shared` wird die zweite Bridge mit Fehlermeldung verweigert |
+| T6 Quellzuordnung und Fan-in | Überlappende Partitionen und Wildcards. Fan-in aus zwei Quellen ins selbe Topic und dieselbe Partition, mit und ohne `instances="shared"` | Pro Kante kommt nur eine Kopie an. Ohne `shared` wird die zweite Bridge mit Fehlermeldung verweigert. Mit verzögerter Discovery und sofort gelöschtem Writer landet nichts auf einer falschen Kante |
 | T7 Kante mit Typbedarf | TypeLookup verzögern. Ein ausgeschlossenes Sample geht an eine Kante mit `NEEDS_TYPE`-Filter und an eine reine Opaque-Kante | Nur die Opaque-Kante gibt es aus. Die Filter-Kante entsteht nach der Typauflösung, und der Filter greift |
 | T8 Geteilte Samples | Im Fan-out ändert eine Kante das Sample per `as_mut`. Ein Processor hält Samples mit `ref` und wird abgeschaltet | Die andere Kante ist byteweise gleich dem Original. AddressSanitizer meldet keine Fehler |
 | T9 Konfigurationsregeln | Bidirektionale Route mit einer `MODIFIES`-Komponente, `NEEDS_INSTANCE`-Komponente auf einem Topic ohne Key, Route in eine ungesicherte Domain | Alle drei werden beim Laden bzw. beim Anlegen der Bridge mit Routenname und Grund abgelehnt |
-| T10 Quell-Writer | Ein Quell-Writer mit registrierten Instanzen verschwindet bzw. verliert seine Liveliness | Der Spiegel wird gelöscht, die Instanzen am Ziel werden gemäß `WRITER_DATA_LIFECYCLE` der Quelle unregistert bzw. disposed |
+| T10 Quell-Writer | Ein Quell-Writer mit registrierten Instanzen verschwindet bzw. verliert seine Liveliness | Der Spiegel wird gelöscht, die Instanzen am Ziel werden gemäß `WRITER_DATA_LIFECYCLE` der Quelle unregistert bzw. disposed. Mit angehaltenem Ausgang reaktiviert danach kein altes Sample die Instanz. Schreiben zwei Quell-Writer denselben Key, bleibt die Registrierung des zweiten bestehen |
 
 ## 14. Offene Punkte
 
@@ -529,8 +533,9 @@ Die Tests stammen überwiegend aus dem [Review](architecture-review.md) und lauf
 | Name des Executables | `cyclonedds-router`, um Verwechslung mit eProsimas `ddsrouter` zu vermeiden |
 | Gleiche Domain-ID in zwei Netzen | Cyclone erlaubt jede Domain-ID pro Prozess nur einmal. Lösung oder dokumentierte Einschränkung? |
 | Entities bei der Spiegelung pro Writer | Ein Writer pro Quell-Writer und Kante kann bei großen Systemen viele Entities erzeugen. Im Spike messen. Nur wenn das nicht trägt: ein Writer pro Quelldomain mit eigener Lebenszyklus-Logik |
-| Ein Sertype mit optionalen Key-Funktionen | Im Spike verifizieren, dass ein Sertype beides kann: ohne Typ durchreichen, mit Typ Keyhash und Key-Bytes liefern |
-| Keyhash beim Empfang und Senden | Laut Review stellt Cyclone im Fragment einen Keyhash-Offset bereit und fügt beim Senden den Hash abhängig von den Readern hinzu. Im Spike verifizieren, sonst Beitrag nach Abschnitt 10 |
+| TypeInformation am Ziel | Der Opaque-Sertype veröffentlicht noch keine TypeInformation. Ziel-Reader matchen über den Typnamen, mit `force_type_validation` gar nicht. Zu klären beim Type Resolver: die TypeInformation der Quelle weitergeben |
+| Dispose bei Feldfiltern | Ein Dispose enthält nur den Key, ein Filter auf andere Felder kann ihn nicht auswerten. Es braucht pro Kante eine Regel, z. B. ihn weiterzuleiten, wenn die Instanz vorher durchgelassen wurde. Zu klären vor `std-filter` und dem Split nach Feldern |
+| Keyhash bei Verschlüsselung | Verlangt DDS Security einen MD5-Keyhash, ist der des Opaque-Sertypes stabil, aber nicht der spezifizierte. Ohne Typ ist nicht bekannt, ob er schon ein Hash ist |
 | Upstream-Beiträge | Abstimmung mit dem Cyclone-Projekt zu den Punkten aus Abschnitt 10 |
 | XSD-Fragmente aus Plugins | Wie werden die Fragmente der Plugins mit der XSD des Kerns zusammengeführt (Namespaces pro Plugin, `xs:any` mit Prüfung)? |
 | TypeInfo bei `rmw_cyclonedds` (ROS 2) | Zu prüfen |
