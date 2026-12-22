@@ -22,8 +22,6 @@
 #include "dds__router_bridge.h"
 #include "dds__router_sertype.h"
 
-#define EVENTS_PER_TAKE 32u
-
 /* Limits how long other tasks have to wait if data keeps coming in */
 #define MAX_EVENTS_PER_ROUND 1024u
 
@@ -294,23 +292,22 @@ static void forward (struct dds__router_bridge *b, const struct dds__router_even
 /* Returns whether everything that was in the cache at the time of calling has been processed */
 static bool forward_events (struct dds__router_bridge *b)
 {
-  struct dds__router_event events[EVENTS_PER_TAKE];
-  uint32_t n, total = 0;
-  while (total < MAX_EVENTS_PER_ROUND && (n = dds__router_reader_cache_take (b->cache, events, EVENTS_PER_TAKE)) > 0)
+  /* One at a time: writing can take long, and while it does the others should remain subject to the
+     limits of the cache. */
+  struct dds__router_event ev;
+  uint32_t n = 0;
+  while (n < MAX_EVENTS_PER_ROUND && dds__router_reader_cache_take (b->cache, &ev, 1) > 0)
   {
-    for (uint32_t i = 0; i < n; i++)
+    if (ev.serdata == NULL)
+      source_writer_lost (b, ev.writer_handle);
+    else
     {
-      if (events[i].serdata == NULL)
-        source_writer_lost (b, events[i].writer_handle);
-      else
-      {
-        forward (b, &events[i]);
-        ddsi_serdata_unref (events[i].serdata);
-      }
+      forward (b, &ev);
+      ddsi_serdata_unref (ev.serdata);
     }
-    total += n;
+    n++;
   }
-  return total < MAX_EVENTS_PER_ROUND;
+  return n < MAX_EVENTS_PER_ROUND;
 }
 
 static void handle_timers (struct dds__router_bridge *b)

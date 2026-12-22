@@ -351,3 +351,30 @@ CU_Test (router_reader_cache, unsupported, .fini = test_fini, .timeout = 30)
   rc = dds_delete (cr.rd);
   CU_ASSERT_EQ_FATAL (rc, 0);
 }
+
+/* Multiple readers don't result in multiple copies of the data */
+CU_Test (router_reader_cache, shared_samples, .fini = test_fini, .timeout = 30)
+{
+  const struct test_type *type = &test_types[0];
+  const dds_entity_t app = test_create_participant (1);
+  const dds_entity_t router = test_create_participant (1);
+  const dds_entity_t wr = test_create_writer (app, type, "topic", NULL);
+  struct cache_reader cr[2];
+  for (uint32_t i = 0; i < 2; i++)
+    cr[i] = create_cache_reader (router, "topic", type, false, true, 100, DDS__ROUTER_OVERFLOW_DROP_OLDEST);
+  test_wait_matched (wr, 2);
+  /* historical data is handled separately for each reader */
+  apply (type, dds_write, wr, 1, 0);
+  for (uint32_t i = 0; i < 2; i++)
+    expect_events (&cr[i], wr, type, 1, "1=0");
+  apply (type, dds_write, wr, 1, 1);
+  struct dds__router_event events[2][MAX_EVENTS];
+  for (uint32_t i = 0; i < 2; i++)
+  {
+    const uint32_t n = take_n (cr[i].rhc, events[i], 1);
+    CU_ASSERT_EQ_FATAL (n, 1);
+  }
+  CU_ASSERT_EQ_FATAL (events[0][0].serdata, events[1][0].serdata);
+  for (uint32_t i = 0; i < 2; i++)
+    check_events (events[i], 1, wr, type, "1=1");
+}

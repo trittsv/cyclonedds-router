@@ -29,8 +29,13 @@ extern "C" {
    that depends on the writer (ownership, liveliness, registrations of instances, partitions) works
    in the target domain without the router having to know about it.
 
+   A bridge has a single source and a single target, forwarding from or to multiple domains requires
+   multiple bridges. Each has its own reader, buffer and thread, so that one that is slow doesn't
+   affect the others. Cyclone shares the samples between the readers.
+
    All bridges in a domain must use the same participant: the reader ignores all writers of its own
-   participant, which prevents data from going round in circles. */
+   participant, which prevents data from going round in circles. It follows that data forwarded into a
+   domain isn't forwarded from there to yet another one. */
 struct dds__router_bridge;
 
 struct dds__router_bridge_config {

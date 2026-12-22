@@ -12,7 +12,9 @@
 #include <string.h>
 
 #include "dds/ddsi/ddsi_serdata.h"
+#include "dds/ddsrt/heap.h"
 
+#include "TestTypes.h"
 #include "dds__router_bridge.h"
 #include "events.h"
 #include "test_common.h"
@@ -483,4 +485,175 @@ CU_Test (router_bridge, no_identity, .fini = test_fini, .timeout = 60)
     CU_ASSERT_EQ_FATAL (stats.forwarded, transient_local ? 0 : 4);
     dds__router_bridge_free (b);
   }
+}
+
+#define BLOB_SIZE 10000u
+
+static void write_blobs (dds_entity_t wr, int32_t first, int32_t end)
+{
+  RouterTest_Blob blob = { .id = 1, .data = { ._length = BLOB_SIZE, ._maximum = BLOB_SIZE, ._buffer = ddsrt_calloc (1, BLOB_SIZE) } };
+  for (int32_t i = first; i < end; i++)
+  {
+    memcpy (blob.data._buffer, &i, sizeof (i));
+    const dds_return_t rc = dds_write (wr, &blob);
+    CU_ASSERT_EQ_FATAL (rc, 0);
+  }
+  ddsrt_free (blob.data._buffer);
+}
+
+struct take_blobs_arg {
+  dds_entity_t rd;
+  int32_t last;
+  int32_t until;
+  uint32_t n;
+};
+
+/* Takes blobs, checking that they are in order without duplicates */
+static bool take_blobs (void *varg)
+{
+  struct take_blobs_arg *arg = varg;
+  void *sample = NULL;
+  dds_sample_info_t si;
+  dds_return_t n;
+  while ((n = dds_take (arg->rd, &sample, &si, 1, 1)) > 0)
+  {
+    int32_t value;
+    CU_ASSERT_FATAL (si.valid_data);
+    memcpy (&value, ((const RouterTest_Blob *) sample)->data._buffer, sizeof (value));
+    CU_ASSERT_GT_FATAL (value, arg->last);
+    arg->last = value;
+    arg->n++;
+    (void) dds_return_loan (arg->rd, &sample, n);
+  }
+  CU_ASSERT_EQ_FATAL (n, 0);
+  return arg->last == arg->until;
+}
+
+/* One target domain not accepting any data doesn't affect the other one. For the blocked one data is
+   discarded according to its configuration, the remainder arrives once it accepts data again. */
+static void blocked_target (enum dds__router_overflow overflow)
+{
+#define N_BLOBS 40
+#define MAX_SAMPLES 5
+  const dds_topic_descriptor_t *desc = &RouterTest_Blob_desc;
+  const dds_entity_t app1 = test_create_participant (1), router1 = test_create_participant (1);
+  dds_entity_t app[2], router[2], rd[2];
+  struct dds__router_bridge *b[2];
+  dds_qos_t *qos = test_create_qos ();
+  const dds_entity_t wr = dds_create_writer (app1, dds_create_topic (app1, desc, "blob", NULL, NULL), qos, NULL);
+  CU_ASSERT_GT_FATAL (wr, 0);
+  for (uint32_t i = 0; i < 2; i++)
+  {
+    app[i] = test_create_participant (2 + i);
+    router[i] = test_create_participant (2 + i);
+    rd[i] = dds_create_reader (app[i], dds_create_topic (app[i], desc, "blob", NULL, NULL), qos, NULL);
+    CU_ASSERT_GT_FATAL (rd[i], 0);
+    wait_discovered (router[i], "blob", 1);
+    const struct dds__router_bridge_config config = {
+      .source = router1, .target = router[i], .topic_name = "blob", .type_name = desc->m_typename, .has_key = true,
+      .reader_qos = qos, .max_samples = i ? MAX_SAMPLES : 1000, .overflow = overflow
+    };
+    const dds_return_t rc = dds__router_bridge_new (&b[i], &config);
+    CU_ASSERT_EQ_FATAL (rc, 0);
+    start (b[i]);
+  }
+  dds_delete_qos (qos);
+  test_wait_matched (wr, 2);
+  struct take_blobs_arg arg[2];
+  for (uint32_t i = 0; i < 2; i++)
+  {
+    test_wait_matched (rd[i], 1);
+    arg[i] = (struct take_blobs_arg) { .rd = rd[i], .last = -1, .until = 0, .n = 0 };
+  }
+  write_blobs (wr, 0, 1);
+  for (uint32_t i = 0; i < 2; i++)
+    CU_ASSERT_FATAL (test_wait_until (take_blobs, &arg[i], TEST_TIMEOUT));
+
+  dds_return_t rc = dds_domain_set_deafmute (app[1], true, true, DDS_INFINITY);
+  CU_ASSERT_EQ_FATAL (rc, 0);
+  write_blobs (wr, 1, N_BLOBS);
+  arg[0].until = N_BLOBS - 1;
+  CU_ASSERT_FATAL (test_wait_until (take_blobs, &arg[0], TEST_TIMEOUT));
+  CU_ASSERT_EQ_FATAL (arg[0].n, N_BLOBS);
+
+  /* all but the one that it is trying to write are accounted for */
+  wait_bridge_received (b[1], N_BLOBS);
+  const struct dds__router_bridge_stats stats = get_stats (b[1]);
+  CU_ASSERT_EQ_FATAL (stats.input.samples, MAX_SAMPLES);
+  CU_ASSERT_GT_FATAL (stats.input.dropped, 0);
+  CU_ASSERT_EQ_FATAL (stats.forwarded + 1 + stats.input.samples + stats.input.dropped, N_BLOBS);
+  CU_ASSERT_EQ_FATAL (get_stats (b[0]).input.dropped, 0);
+
+  rc = dds_domain_set_deafmute (app[1], false, false, DDS_INFINITY);
+  CU_ASSERT_EQ_FATAL (rc, 0);
+  const uint64_t remaining = stats.forwarded + 1 + MAX_SAMPLES;
+  arg[1].until = (overflow == DDS__ROUTER_OVERFLOW_DROP_OLDEST) ? N_BLOBS - 1 : (int32_t) remaining - 1;
+  CU_ASSERT_FATAL (test_wait_until (take_blobs, &arg[1], TEST_TIMEOUT));
+  CU_ASSERT_EQ_FATAL (arg[1].n, remaining);
+  for (uint32_t i = 0; i < 2; i++)
+  {
+    CU_ASSERT_EQ_FATAL (get_stats (b[i]).write_failed, 0);
+    dds__router_bridge_free (b[i]);
+  }
+#undef MAX_SAMPLES
+#undef N_BLOBS
+}
+
+CU_Test (router_bridge, blocked_target_drop_oldest, .fini = test_fini, .timeout = 60)
+{
+  blocked_target (DDS__ROUTER_OVERFLOW_DROP_OLDEST);
+}
+
+CU_Test (router_bridge, blocked_target_drop_newest, .fini = test_fini, .timeout = 60)
+{
+  blocked_target (DDS__ROUTER_OVERFLOW_DROP_NEWEST);
+}
+
+/* Forwards 3 to 4 and 5, and these two to 9. What originates in 3 doesn't continue to 9: that would
+   need a bridge of its own. */
+CU_Test (router_bridge, many_to_many, .fini = test_fini, .timeout = 60)
+{
+  static const uint32_t domains[] = { 3, 4, 5, 9 };
+  static const uint32_t bridges[][2] = { { 0, 1 }, { 0, 2 }, { 1, 3 }, { 2, 3 } };
+  const struct test_type *type = &test_types[0];
+  dds_entity_t app[4], router[4], wr[4], rd[4];
+  struct dds__router_bridge *b[4];
+  for (uint32_t i = 0; i < 4; i++)
+  {
+    app[i] = test_create_participant (domains[i]);
+    router[i] = test_create_participant (domains[i]);
+    wr[i] = test_create_writer (app[i], type, "topic", NULL);
+    rd[i] = test_create_reader (test_create_participant (domains[i]), type, "topic", NULL);
+  }
+  for (uint32_t i = 0; i < 4; i++)
+  {
+    wait_discovered (router[i], "topic", 1);
+    b[i] = NULL;
+  }
+  for (uint32_t i = 0; i < 4; i++)
+    start (b[i] = create_bridge (router[bridges[i][0]], router[bridges[i][1]], "topic", type, true, NULL));
+  /* application, and the mirrors for each writer in the source domains */
+  test_wait_matched (rd[0], 1);
+  test_wait_matched (rd[1], 2);
+  test_wait_matched (rd[2], 2);
+  test_wait_matched (rd[3], 3);
+
+  apply (type, dds_write, wr[0], 1, 3);
+  test_expect (rd[0], type, "1=3");
+  test_expect (rd[1], type, "1=3");
+  test_expect (rd[2], type, "1=3");
+  test_expect (rd[3], type, "");
+
+  /* the same instance from two sources */
+  apply (type, dds_write, wr[1], 1, 4);
+  test_expect (rd[3], type, "1=4");
+  apply (type, dds_write, wr[2], 1, 5);
+  test_expect (rd[3], type, "1=5");
+  delete (wr[1]);
+  test_wait_matched (rd[3], 2);
+  test_expect (rd[3], type, "");
+  delete (wr[2]);
+  test_expect (rd[3], type, "1?");
+  for (uint32_t i = 0; i < 4; i++)
+    dds__router_bridge_free (b[i]);
 }
