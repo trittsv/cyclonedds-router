@@ -104,7 +104,7 @@ Sie werden mit dem Executable ausgeliefert, sind aber eigene Bibliotheken.
 
 | Bedarf | Cyclone-Mechanismus |
 |---|---|
-| Typ der Quelle beschaffen | `dds_find_topic(DDS_FIND_SCOPE_GLOBAL, …)` mit TypeLookup |
+| Typ der Quelle beschaffen | `dds_create_topic_descriptor(DDS_FIND_SCOPE_GLOBAL, …)` mit TypeLookup |
 | Typ zur Laufzeit aus IDL | libidl, `dds_dynamic_type`, `dds_create_topic_descriptor` |
 | Typisiert de- und serialisieren | Cyclones Stream-Code über den Topic-Deskriptor |
 | Loop-Schutz | `DDS_IGNORELOCAL_PARTICIPANT` |
@@ -117,30 +117,27 @@ Sie werden mit dem Executable ausgeliefert, sind aber eigene Bibliotheken.
 ### 5.1 Woher Typen kommen
 
 1. **Von der Quelle:** Hat der Quell-Writer eine TypeInformation, löst Cyclone den Typ per TypeLookup auf.
-2. **Vom Nutzer:** explizit per `<TypeMap>`, mit einer IDL-Datei zur Laufzeit oder einem Types-Plugin als Quelle des Typs.
+2. **Vom Nutzer:** Ein Plugin registriert von `idlc` erzeugte Typen (`dds_router_register_type`). Sie gelten für Writer ohne TypeInformation, deren Typname gleich ist. Später kommt IDL zur Laufzeit dazu.
 3. **Sonst opaque.**
 
-Typen anderer Endpoints werden nicht übernommen, auch nicht bei gleichem Namen. Gleiche Namen belegen keine Kompatibilität, und die Verwaltung von Herkunft und Kandidaten wäre teure Speziallogik. Wer einen Typ für eine Quelle ohne TypeInformation will, ordnet ihn explizit zu.
+Typen anderer Endpoints werden nicht übernommen, auch nicht bei gleichem Namen. Die Verwaltung von Herkunft und Kandidaten wäre teure Speziallogik. Für einen vom Nutzer registrierten Typ reicht der gleiche Name dagegen: Ohne TypeInformation vergleicht auch DDS selbst nur ihn, und der Nutzer hat den Typ ausdrücklich bereitgestellt. Ein `<TypeMap>` wird erst nötig, wenn die Namen voneinander abweichen.
 
-```xml
-<Types>
-  <Idl file="legacy/Pose.idl"/>
-  <Plugin type="fleet_types"/>
-</Types>
-<TypeMap topic="legacy/pose" type="legacy::Pose"/>
-```
+**Wann der Typ beschafft wird:** Nur wenn er gebraucht wird, denn die Daten warten so lange. Das ist der Fall, wenn
 
-**Typprüfung:** Typisierter Zugriff in Plugins (`sample_as`) ist nur erlaubt, wenn der Deskriptor des Plugins zum TypeIdentifier der Quelle passt oder der Typ explizit per `<TypeMap>` zugeordnet ist.
+- eine Komponente der Route ihn verlangt (`DDS_ROUTER_NEEDS_TYPE`), oder
+- der Quell-Writer Transient-Local mit Key ist. Fehlt dort der Keyhash, ließen sich die Instanzen sonst nicht unterscheiden, und die Daten würden abgelehnt. Antwortet zwei Sekunden lang niemand, leitet der Router ohne Typ weiter.
+
+Der Worker der Kante fragt nach und prüft alle 10 ms, blockiert dabei aber nicht. Ein zusätzlicher Thread ist nicht nötig. Writer mit verschiedenen Typen unter demselben Namen bekommen in diesen Fällen getrennte Bridges.
+
+**Typprüfung:** `dds_router_sample_get` liefert Daten nur, wenn der Deskriptor zum Quell-Writer passt. Hat der eine TypeInformation, müssen die TypeIdentifier gleich sein (Minimal, also das Speicherlayout), sonst der Typname. Das geht ohne TypeLookup, ein Plugin mit eigenen Typen braucht `NEEDS_TYPE` also nicht. Unabhängig davon prüft Cyclone die Daten vor dem Deserialisieren.
 
 **Kein automatisches Hochstufen:** Der Typ wird beim Anlegen einer Bridge bestimmt. Spätere Bridges nutzen neu bekannte Typen von selbst. Bestehende Bridges werden nur beim Reload neu bewertet.
 
 ### 5.2 Kanten mit Typbedarf
 
-Jede Komponente deklariert per Flag, ob sie einen Typ braucht (`NEEDS_TYPE`), ihn nutzt, wenn er da ist (`USES_TYPE`), oder ihn nicht braucht.
-
-- **Kanten mit einer `NEEDS_TYPE`-Komponente** werden erst angelegt, wenn der Typ aufgelöst ist. Solange fließen auf ihnen keine Daten. Das gilt als gezählter und geloggter Zustand „wartet auf Typ“. Damit kann zum Beispiel ein Filter nie ungefiltert durchlassen, ohne dass der Kern dafür eine Pause-Logik braucht.
-- **Alle anderen Kanten derselben Quelle** laufen davon unabhängig sofort.
-- **`USES_TYPE`-Komponenten** sehen `dds_router_sample_has_type() == false` und entscheiden selbst, z. B. eine optionale Anreicherung, die das Sample unverändert durchlässt.
+- **Hat eine Kante eine `NEEDS_TYPE`-Komponente**, entsteht die Bridge erst, wenn der Typ bekannt ist. Bis dahin fließen keine Daten. Das gilt als gezählter und geloggter Zustand „wartet auf Typ“. Damit kann zum Beispiel ein Filter nie ungefiltert durchlassen, ohne dass der Kern dafür eine Pause-Logik braucht.
+- **Alle anderen Kanten derselben Quelle** laufen davon unabhängig.
+- Ohne das Flag kann eine Komponente den Typ trotzdem nutzen, wenn er da ist (`dds_router_sample_type`, sonst `NULL`). Ein eigenes Flag dafür (`USES_TYPE`) gibt es erst, wenn es jemand braucht.
 
 ### 5.3 Opaque-Modus
 
@@ -308,12 +305,13 @@ Die XSD enthält die Elemente von `std_transforms`. Elemente anderer Plugins ken
 
 ## 8. Plugin-API
 
-**Umgesetzt** sind Laden, Registry, Transform-Komponenten, Parameter und der Zugriff auf Endpoints und serialisierte Samples. Verbindlich ist der Header `dds/router/plugin.h`. `DDS_ROUTER_ABI_VERSION` ist 0, bis die Schnittstelle eingefroren wird. Die folgenden Abschnitte zeigen den geplanten Endzustand. Noch offen sind alles mit Typbezug (`sample_as`, `NEEDS_TYPE`, `register_type`, nach AP 2.4), Processors sowie `ref`/`unref` und Quell-Metadaten von Samples, für die es noch keinen Nutzer gibt. Abweichungen, die sich beim Umsetzen ergeben haben:
+**Umgesetzt** sind Laden, Registry, Transform-Komponenten, Parameter, Typen und der Zugriff auf Endpoints und Samples, serialisiert und als C-Struktur. Verbindlich ist der Header `dds/router/plugin.h`. `DDS_ROUTER_ABI_VERSION` ist 0, bis die Schnittstelle eingefroren wird. Die folgenden Abschnitte zeigen den geplanten Endzustand. Noch offen sind Processors sowie `ref`/`unref` und Quell-Metadaten von Samples, für die es noch keinen Nutzer gibt. Abweichungen, die sich beim Umsetzen ergeben haben:
 
 - Es gibt nur `PASS` und `DROP`. Dass etwas geändert wurde, weiß der Kern durch `set_cdr`.
 - Partitionen werden über das QoS-Objekt geändert (`dds_router_endpoint_qos`), eigene Funktionen dafür wären doppelt.
 - Pro Kante gibt es eine Instanz jeder Komponente, die nur deren Worker benutzt. Plugins brauchen dafür keine Locks.
-- Ändert `set_cdr` den Key, stimmt der weitergegebene Keyhash nicht mehr. Bis es den Type Resolver gibt, ist das nicht erlaubt.
+- `sample_get` und `sample_set` ersetzen `sample_as`, `sample_as_mut` und `commit`: Das Plugin kopiert die Struktur, ändert die Kopie und setzt sie. Das braucht weniger Regeln.
+- Der Key darf sich nicht ändern, sonst passen spätere Dispose-Operationen nicht mehr. `sample_set` prüft das, `set_cdr` kann es ohne Typ nicht.
 
 ### 8.1 Einstieg und Registry (`dds/router/plugin.h`)
 
@@ -462,7 +460,7 @@ Was allgemein nützlich ist, soll in Cyclone entstehen und nicht im Router. Bis 
 | **Reader, der jede Operation liefert** (Option oder stabile öffentliche RHC-Schnittstelle) | Recorder, Bridges, Logging-Werkzeuge | Eigener RHC über `dds_create_reader_rhc`, möglichst dünn |
 | **Keyhash für eigene Sertypes:** `ddsi_serdata_keyhash_from_fragchain` exportieren. Einem Sertype erlauben, keinen Keyhash zu liefern | alle eigenen Sertypes (z. B. Bindings für andere Sprachen) | Offset direkt aus `ddsi_rdata` lesen (Struktur ist im installierten Header). Ist der Key unbekannt, wird die Ersatznummer gesendet |
 | **Im Header deklarierte Funktionen exportieren:** `ddsrt_dlopen`, `ddsrt_expand_vars` | Plugins und Werkzeuge außerhalb von Cyclone | Kleine eigene Funktionen |
-| **Generischer Feldzugriff bzw. DynamicData in C** über das TypeObject | Werkzeuge, Bindings, Content-Filter | Keiner. `std-field` und Feldfilter warten darauf, Plugins können solange typisiert über `sample_as` arbeiten |
+| **Generischer Feldzugriff bzw. DynamicData in C** über das TypeObject | Werkzeuge, Bindings, Content-Filter | Keiner. `std-field` und Feldfilter warten darauf, Plugins können solange typisiert über `sample_get` arbeiten |
 | **Topic-Deskriptor aus IDL zur Laufzeit** als Bibliotheksfunktion (libidl + Dynamic Types) | Werkzeuge, Bindings für Skriptsprachen | Kleiner Adapter im Type Resolver |
 
 ## 11. Repository-Struktur
@@ -537,7 +535,7 @@ Die Tests stammen überwiegend aus dem [Review](architecture-review.md) und lauf
 | T2 Instanzen | `KEEP_LAST(1)`: A1, B1, A2, Dispose(B), mit und ohne Inline-Keyhash. Zusätzlich ein Dispose nur per Hash mit langem Key | Am Eingang wird keine Instanz verdrängt. Live-Reader und spät beitretender Reader werden getrennt ausgewertet. Die Einschränkung beim MD5-Keyhash wird gezählt. Bei vollem Puffer ist das konfigurierte Verhalten messbar. Am Ausgang kommen alle vier Operationen an, am Ziel ist A mit A2 aktiv und B disposed. Mit vielen wechselnden Keys ohne Keyhash wächst der Speicher nach dem Leeren nicht. `TRANSIENT_LOCAL` ohne Keyhash und Typ wird abgelehnt |
 | T3 Rückkopplung | In A und B je ein externer Writer, beide gematcht. Genau ein Sample in A senden. Danach mit drei Domains im Mesh wiederholen | Das Sample kommt in B genau einmal an, in A gibt es keine Kopie. Die Schreibzähler bleiben danach ohne neue Eingaben stehen |
 | T4 Backpressure | Fan-out auf zwei Kanten, eine Zieldomain wird künstlich gebremst | Die schnelle Kante wird nicht verzögert. Die langsame verwirft nach ihrer Strategie und zählt die Drops. Wird ein Schreibaufruf auf der einen Kante festgehalten, kommen auf der anderen alle danach gesendeten Samples in Reihenfolge an. Bei vollem Eingangspuffer gibt es keine Duplikate |
-| T5 Typprüfung | Quelle ohne TypeInformation, in einer anderen Domain ein gleichnamiger, inkompatibler Typ | Ohne `<TypeMap>` gibt es keinen typisierten Zugriff. Mit `<TypeMap>` gilt der zugeordnete Typ |
+| T5 Typprüfung | Quelle ohne TypeInformation, in einer anderen Domain ein gleichnamiger, inkompatibler Typ | Der Typ aus der anderen Domain wird nicht verwendet. Ein von einem Plugin registrierter Typ gilt |
 | T6 Quellzuordnung und Fan-in | Überlappende Partitionen und Wildcards. Fan-in aus zwei Quellen ins selbe Topic und dieselbe Partition, mit und ohne `instances="shared"` | Pro Kante kommt nur eine Kopie an. Ohne `shared` wird die zweite Bridge mit Fehlermeldung verweigert. Mit sofort gelöschtem Writer landet nichts auf einer falschen Kante |
 | T7 Kante mit Typbedarf | TypeLookup verzögern. Ein ausgeschlossenes Sample geht an eine Kante mit `NEEDS_TYPE`-Filter und an eine reine Opaque-Kante | Nur die Opaque-Kante gibt es aus. Die Filter-Kante entsteht nach der Typauflösung, und der Filter greift |
 | T8 Geteilte Samples | Im Fan-out ändert eine Kante das Sample per `as_mut`. Ein Processor hält Samples mit `ref` und wird abgeschaltet | Die andere Kante ist byteweise gleich dem Original. AddressSanitizer meldet keine Fehler |
@@ -555,7 +553,7 @@ Die Tests stammen überwiegend aus dem [Review](architecture-review.md) und lauf
 | Entities bei der Spiegelung pro Writer | Gemessen, trägt: rund 19 kB pro Topic mit einem Writer, bis 1000 Topics konstant ([Bericht](spike-report.md)). Nicht gemessen ist die Last für die Discovery der anderen Teilnehmer |
 | Writer mit Wildcard-Partition | Cyclone matcht zwei Wildcards nicht miteinander. Ein Writer, dessen Partitionen alle Wildcards enthalten, wird vom Reader mit `*` nicht erfasst und nicht weitergeleitet |
 | Kurzlebige Writer | Der erste Writer einer Gruppe löst erst das Anlegen der Bridge aus. Verschwindet er sofort wieder, können seine Daten verloren gehen |
-| TypeInformation am Ziel | Der Opaque-Sertype veröffentlicht noch keine TypeInformation. Ziel-Reader matchen über den Typnamen, mit `force_type_validation` gar nicht. Zu klären beim Type Resolver: die TypeInformation der Quelle weitergeben |
+| TypeInformation am Ziel | Der Opaque-Sertype veröffentlicht noch keine TypeInformation. Ziel-Reader matchen über den Typnamen, mit `force_type_validation` gar nicht. Der Type Resolver liefert, was dafür nötig ist. Dafür müsste der Router aber jeden Typ auflösen, nicht nur die gebrauchten. Zu klären, ob als Option |
 | QoS-Änderungen der Quelle | Ändert ein Quell-Writer seine QoS zur Laufzeit (z. B. Ownership-Strength), behält der Spiegel die alte. Zu klären: übernehmen oder Spiegel neu anlegen |
 | Blockieren beim Löschen | Bestätigt ein Ziel-Reader nicht, blockiert das Löschen jedes Spiegels den Worker bis zur Linger-Zeit (Standard 1 s). Bei vielen gleichzeitig verschwindenden Writern summiert sich das |
 | Beenden bei blockiertem Ziel | Hängt der Worker in einem Schreibaufruf, wartet das Beenden bis zur `max_blocking_time` der Quelle, die der Spiegel übernimmt. Zu klären, ob der Router sie begrenzen soll |

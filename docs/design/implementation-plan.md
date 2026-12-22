@@ -127,13 +127,22 @@ Fällt G1 negativ aus, wird zuerst die Architektur angepasst, bevor Phase 2 begi
 | 2.8 Beispiele und Doku | `examples/config/` (die Szenarien aus den Anforderungen), `examples/plugin_c/`, Sphinx-Gerüst, Benutzerhandbuch für Konfiguration und Plugin-API | 2.6, 2.7 | Beispiele laufen in der CI | M |
 | 2.9 Release 0.1 | Windows in der CI-Matrix, Installation und CPack, Versionierung, Changelog | alle | Pakete bauen auf allen drei Plattformen | S |
 
+**Stand AP 2.4:** Umgesetzt in `src/core/src/type.c` und `edge.c`, dazu aus AP 3.1 die Types-Plugins und der typisierte Zugriff. Ergebnisse:
+
+- Transient-Local-Writer mit Key, die keinen Keyhash schicken, werden jetzt weitergeleitet, wenn der Typ von der Quelle oder aus einem Plugin kommt.
+- Aufgelöst wird nur bei Bedarf (Architektur 5.1). Alle anderen Topics laufen ohne Wartezeit wie bisher.
+- Ein per TypeLookup geholter Typ ergibt denselben Keyhash wie der von `idlc` erzeugte (Test `router_type lookup`).
+- T7 ist grün bis auf das künstlich verzögerte TypeLookup, dafür fehlt im Test ein Eingriff in Cyclone.
+- Cyclone muss mit `ENABLE_TYPELIB` und `ENABLE_TYPE_DISCOVERY` gebaut sein (Standard).
+- Getestet nur mit Cyclone als Gegenstelle, nicht mit anderen Herstellern.
+
 **Stand AP 2.5 und 2.6:** Umgesetzt in `src/core/src/{params,registry,pipeline}.c`, `src/plugins/std_transforms` und `examples/plugin_c`. Topic-Namen, Partitionen und QoS lassen sich per Konfiguration ändern, eigene Plugins können Writer und Samples verwerfen und serialisierte Daten ändern. Ergebnisse:
 
 - Der Spiegel bekommt ein eigenes Topic, denn eine Komponente kann den Namen pro Quell-Writer unterschiedlich setzen.
 - Cyclone exportiert `ddsrt_dlopen`/`ddsrt_dlsym` nicht. Der Router hat dafür rund 50 Zeilen eigenen Code, die Windows-Variante ist ungetestet.
 - `--check` lädt auch die Plugins und prüft deren Parameter.
 - Statt Regex gibt es Muster mit `*` und `?` (Architektur 7.2).
-- Noch offen: alles mit Typbezug (nach 2.4), Einfrieren der ABI, Prüfung der XSD für Elemente fremder Plugins.
+- Noch offen: Einfrieren der ABI, Prüfung der XSD für Elemente fremder Plugins.
 
 **Stand AP 2.1, 2.2 und 2.7:** Umgesetzt in `src/core/src/config.c`, `router.c` und `src/tool/main.c`. Das Programm verbindet Domains per Konfigurationsdatei (Fan-out, Fan-in, Mesh, Include/Exclude auf Topic-Namen). Noch offen:
 
@@ -148,7 +157,7 @@ Parallelisierbar nach 2.3: 2.4 und 2.5. Nach 2.5: 2.6 und 2.7.
 
 | AP | Inhalt | Abnahme | Größe |
 |---|---|---|---|
-| 3.1 Typen vom Nutzer | `<Types>` (IDL zur Laufzeit über libidl und Dynamic Types, Types-Plugins), `<TypeMap>`, typisierter Zugriff `sample_as`/`as_mut` mit Typprüfung | T5, Beispiel `types_plugin/` | L |
+| 3.1 Typen vom Nutzer | `<Types>` (IDL zur Laufzeit über libidl und Dynamic Types), `<TypeMap>` für abweichende Namen. Types-Plugins und typisierter Zugriff sind mit 2.4 erledigt | T5, Beispiel `types_plugin/` | M |
 | 3.2 Processor-Host | Inputs, Outputs, Timer, eigener Worker pro Instanz, `write_cdr`/`write_typed`/`dispose`/`unregister`. Erweitert die ABI über die Größe der Ops-Strukturen und bricht v1 nicht | Unit- und Integrationstests | M |
 | 3.3 `std-processors` | `Merge`, `Split` (Quelle, Partition, Topic, Key), `Latest`, dazu `RateLimit` in `std-transforms` | Integrationstests | M |
 | 3.4 Statische Routen | `<Topic>` legt Reader und Writer ohne Discovery an, der Typ kommt aus `<TypeMap>` | Integrationstest `TRANSIENT_LOCAL` | S |
