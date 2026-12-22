@@ -31,7 +31,7 @@ Phase 1  Datenpfad-Spike ──▶ Gate G1 (T1–T4, Entscheidungen) ──┐
    │                                                            │  parallel:
 Phase 2  MVP (Release 0.1)                                      │  Upstream-Track
    │                                                            │  mit Cyclone
-Phase 3  Typen vom Nutzer, Processors, Reload, Admin (0.2)      │
+Phase 3  Typen vom Nutzer, Processors, Admin (0.2)              │
    │                                                            │
 Phase 4  Feldzugriff-Plugins, Remote-Admin (0.3) ◀──────────────┘  (wartet auf Feldzugriff)
 ```
@@ -161,7 +161,7 @@ Parallelisierbar nach 2.3: 2.4 und 2.5. Nach 2.5: 2.6 und 2.7.
 | 3.2 Processor-Host | Erledigt, siehe unten | Unit- und Integrationstests | M |
 | 3.3 `std-processors` | `Latest` ist erledigt. `Merge` und `Split` entfallen, das geht mit Routen (Architektur 6.4). Offen ist `RateLimit` in `std-transforms` | Integrationstests | S |
 | 3.4 Statische Routen | `<Topic>` legt Reader und Writer ohne Discovery an, der Typ kommt aus `<TypeMap>` | Integrationstest `TRANSIENT_LOCAL` | S |
-| 3.5 Hot-Reload | Diff zwischen alter und neuer Konfiguration, nur betroffene Routen neu aufbauen. Auslöser: SIGHUP und der Hook für das Admin-Plugin | Test: Route hinzufügen, ändern und entfernen ohne Unterbrechung der anderen | M |
+| 3.5 Hot-Reload | Entfällt, wird nicht gebraucht. Eine geänderte Konfiguration gilt nach einem Neustart | – | – |
 | 3.6 `admin`-Plugin, Statistik | Statistik-Topics aus den Zählern des Kerns, eigene IDL des Plugins | Integrationstest | S |
 | 3.7 Adapter (Datensenken und -quellen) | Erledigt, siehe unten | Integrationstest mit lokalem HTTP-Server. Ist dieser langsam oder weg, laufen Inputs und andere Routen ungestört weiter | M |
 
@@ -195,7 +195,7 @@ Parallelisierbar nach 2.3: 2.4 und 2.5. Nach 2.5: 2.6 und 2.7.
 |---|---|---|---|
 | 4.1 `std-field` | `Field`, `Aggregate`, `Join` | Feldzugriff in Cyclone (Upstream-Track) | L |
 | 4.2 `std-filter` | Ausdruckssprache des Plugins (Untermenge von DDS-SQL), Metadaten sofort, Felder mit Feldzugriff | Metadaten-Teil jederzeit, Felder wie 4.1 | M |
-| 4.3 Remote-Administration | Request/Reply im `admin`-Plugin: Reload, Routen an/aus, Status | 3.5, 3.6 | M |
+| 4.3 Remote-Administration | Request/Reply im `admin`-Plugin: Routen an/aus, Status | 3.6 | M |
 | 4.4 `<IgnoreRouters/>` | Markierung in `USER_DATA`, Filter in der Discovery | – | S |
 
 Später: `on-demand`, weitere Backends (Record/Replay).

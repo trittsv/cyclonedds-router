@@ -29,7 +29,6 @@ Der Router selbst bleibt dabei klein. Er ist ein Host für Routen und Plugins. A
    - Feldtransformationen per Konfiguration
    - Statische Routen
    - Monitoring und Remote-Administration
-   - Hot-Reload der Konfiguration
 7. **Kleiner Kern.** Der Router implementiert so wenig Speziallogik wie möglich (Abschnitt 3).
 8. **Passt ins Cyclone-Ökosystem:** CMake, `dds_`-Namensschema, XML-Konfiguration mit XSD, CUnit/ctest, Sphinx-Doku, Lizenz EPL-2.0 OR BSD-3-Clause.
 
@@ -57,7 +56,7 @@ Der Router selbst bleibt dabei klein. Er ist ein Host für Routen und Plugins. A
  │                                     │                          │                  │
  │                               Type Resolver              Pipeline-Host ◀── Plugin-Loader
  │                                                          (Transforms, Processors) │
- │  Statistik-Zähler · Hot-Reload                                                    │
+ │  Statistik-Zähler                                                                 │
  └───────────────────────────────────────────────────────────────────────────────────┘
         ▲ mitgelieferte Plugins                 ▲ Nutzer-Plugins
         │ std-transforms, std-processors,       │ eigene Transforms, Processors, Typen
@@ -72,7 +71,7 @@ Der Router selbst bleibt dabei klein. Er ist ein Host für Routen und Plugins. A
 
 | Modul | Aufgabe |
 |---|---|
-| Config | XML laden und validieren, Plugins und Komponenten auflösen, Hot-Reload als Vergleich alt gegen neu |
+| Config | XML laden und validieren, Plugins und Komponenten auflösen |
 | Domains | Eine Cyclone-Domain und ein Router-Participant pro konfigurierter Domain. Die Cyclone-Config wird unverändert eingebettet |
 | Discovery | Built-in Topics lesen, Endpoints den Routen zuordnen (Include/Exclude per Glob) |
 | Bridges | Reader pro Quellgruppe, ein gespiegelter Writer pro Quell-Writer und Kante (Abschnitt 6) |
@@ -132,7 +131,7 @@ Der Worker der Kante fragt nach und prüft alle 10 ms, blockiert dabei aber nich
 
 **Typprüfung:** `dds_router_sample_get` liefert Daten nur, wenn der Deskriptor zum Quell-Writer passt. Hat der eine TypeInformation, müssen die TypeIdentifier gleich sein (Minimal, also das Speicherlayout), sonst der Typname. Das geht ohne TypeLookup, ein Plugin mit eigenen Typen braucht `NEEDS_TYPE` also nicht. Unabhängig davon prüft Cyclone die Daten vor dem Deserialisieren.
 
-**Kein automatisches Hochstufen:** Der Typ wird beim Anlegen einer Bridge bestimmt. Spätere Bridges nutzen neu bekannte Typen von selbst. Bestehende Bridges werden nur beim Reload neu bewertet.
+**Kein automatisches Hochstufen:** Der Typ wird beim Anlegen einer Bridge bestimmt. Spätere Bridges nutzen neu bekannte Typen von selbst. Bestehende Bridges werden erst beim Neustart des Routers neu bewertet.
 
 ### 5.2 Kanten mit Typbedarf
 
@@ -458,8 +457,8 @@ Der Helfer setzt den Bibliotheksnamen `router_<type>`. Mit `<Plugin type="fleet"
 ## 9. Betrieb
 
 - **Statistik:** Der Kern zählt pro Kante und Komponente Durchsatz, Drops, Opaque-Anteil, Kanten im Zustand „wartet auf Typ“ und abgelehnte Bridges. Ausgegeben wird das über das `admin`-Plugin.
-- **Remote-Administration:** im `admin`-Plugin. Der Kern bietet dafür nur Hooks: Reload auslösen, Routen aktivieren oder deaktivieren, Status lesen.
-- **Hot-Reload:** im Kern. Die neue Konfiguration wird mit der laufenden verglichen, nur betroffene Routen werden neu aufgebaut.
+- **Remote-Administration:** im `admin`-Plugin. Der Kern bietet dafür nur Hooks: Routen aktivieren oder deaktivieren, Status lesen.
+- **Kein Hot-Reload:** Eine geänderte Konfiguration gilt erst nach einem Neustart des Routers.
 - **DDS Security:** Jede Domain kann ihre eigene Security-Konfiguration haben. Eine Route von einer gesicherten in eine ungesicherte Domain wird abgelehnt, wenn sie nicht `allow-insecure-target="true"` setzt.
 - **Mehrere Router-Prozesse:** Router-Participants tragen eine Markierung in `USER_DATA`. Mit `<IgnoreRouters/>` ignoriert ein Router die Endpoints anderer Router. Hop-Anzahl und Zyklusprüfung sind vorerst nicht vorgesehen.
 
@@ -527,7 +526,7 @@ cyclonedds-router/
 - Processor-Host und `Latest` (umgesetzt), `RateLimit`
 - Adapter für Datensenken und -quellen außerhalb von DDS, Beispiel HTTP
 - Statische Routen
-- Hot-Reload, `admin`-Plugin mit Statistik
+- `admin`-Plugin mit Statistik
 
 **Phase 3**
 - `std-field`, `std-filter` mit Feldern (sobald der Feldzugriff in Cyclone verfügbar ist), `Aggregate`, `Join`
@@ -599,7 +598,7 @@ Stand der Recherche: 2026-12. Einträge mit „?“ sind nicht verifiziert und v
 | n:m / Mesh | ja | ja | ja (alle an alle) | über das Zenoh-Netz | 1:1 pro Bridge |
 | WAN / NAT | über Cyclone-Config | ja | ja | Kernstärke | nein |
 | Threading | Worker pro Kante | Sessions, konfigurierbar | intern | intern | nein |
-| Hot-Reload, Monitoring, Remote-Admin | ja (Phase 2/3, Admin als Plugin) | ja | ja | Admin-Space | nein |
+| Monitoring, Remote-Admin | ja (Phase 2/3, Admin als Plugin) | ja | ja | Admin-Space | nein |
 
 ### Positionierung
 
