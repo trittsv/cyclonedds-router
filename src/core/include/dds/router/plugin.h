@@ -31,7 +31,12 @@
  * time, but not always by the same thread.
  *
  * The functions of the router for processors, outputs, endpoints and samples must only be called from
- * within the functions of the component.
+ * within the functions of the component. The only exception is dds_router_processor_wake.
+ *
+ * Processors can also connect the router to something other than DDS. While one of its functions is
+ * waiting, e.g. for a network, the processor doesn't receive any data. It should therefore do that in a
+ * thread of its own: on_sample passes the data to that thread, and if the thread has data to write it
+ * calls dds_router_processor_wake for on_wake to do so.
  *
  * The interface may still change, DDS_ROUTER_ABI_VERSION is 0 until it is stable.
  */
@@ -122,6 +127,14 @@ typedef struct dds_router_processor_ops {
 
   /** Called periodically if dds_router_processor_set_timer was called, may be NULL */
   void (*on_timer) (void *state);
+
+  /** Called once before any of the above except for create, but not if the instance is only for validating
+      the configuration. This is where to create threads, open connections etc. An error prevents the
+      router from starting. "destroy" is called in any case. May be NULL. */
+  dds_return_t (*start) (void *state);
+
+  /** Called after dds_router_processor_wake, may be NULL */
+  void (*on_wake) (void *state);
 } dds_router_processor_ops_t;
 
 /**
@@ -386,6 +399,15 @@ DDS_ROUTER_EXPORT dds_router_output_t *dds_router_processor_find_output (dds_rou
 
 /** @brief Sets how often on_timer is called, DDS_INFINITY for never. The first time is after one period. */
 DDS_ROUTER_EXPORT dds_return_t dds_router_processor_set_timer (dds_router_processor_t *processor, dds_duration_t period);
+
+/**
+ * @brief Has the router call on_wake as soon as possible
+ *
+ * This can be called by any thread, from "create" until "destroy" returns. It never waits for a function
+ * of the component, so it is allowed to hold a lock that these need as well. If it is called several times
+ * before on_wake is called, then that may only happen once.
+ */
+DDS_ROUTER_EXPORT void dds_router_processor_wake (dds_router_processor_t *processor);
 
 /**
  * @brief Forwards a sample, or a copy of one

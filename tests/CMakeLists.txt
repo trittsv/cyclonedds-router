@@ -54,7 +54,7 @@ add_dependencies(cunit_plugin router_fleet_summary router_size_limit router_std_
 # unloaded and then reports its global variables as duplicates.
 if(APPLE)
   set_tests_properties(
-    router_plugin_errors router_plugin_needs_type router_plugin_needs_type_plugin router_plugin_needs_type_idl router_plugin_type_map router_plugin_processor router_plugin_latest router_plugin_aggregate PROPERTIES ENVIRONMENT "ASAN_OPTIONS=detect_odr_violation=0")
+    router_plugin_errors router_plugin_needs_type router_plugin_needs_type_plugin router_plugin_needs_type_idl router_plugin_type_map router_plugin_processor router_plugin_latest router_plugin_aggregate router_plugin_wake router_plugin_start_fails PROPERTIES ENVIRONMENT "ASAN_OPTIONS=detect_odr_violation=0")
 endif()
 
 add_test(NAME tool_version COMMAND cyclonedds-router --version)

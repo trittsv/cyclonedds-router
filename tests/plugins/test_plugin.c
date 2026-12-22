@@ -10,9 +10,12 @@
 
 /* Components for testing the interface for plugins */
 
+#include <stdbool.h>
 #include <stdlib.h>
 #include <string.h>
 
+#include "dds/ddsrt/sync.h"
+#include "dds/ddsrt/threads.h"
 #include "dds/router/plugin.h"
 
 #include "TestTypes.h"
@@ -231,6 +234,101 @@ static const dds_router_processor_ops_t sum_ops = {
   .on_source_lost = sum_on_source_lost
 };
 
+/* <Wake name="..."> wakes itself up from a thread of its own, while holding a lock that all functions need.
+   It writes the number of times to the output, but at most 1000. <Wake fail="..."> can't be started. */
+
+struct wake {
+  dds_router_processor_t *processor;
+  dds_router_output_t *output;
+  bool fail, started;
+  ddsrt_thread_t thread;
+  ddsrt_mutex_t lock;
+  bool stop;
+  int32_t value;
+};
+
+static dds_return_t wake_create (const dds_router_params_t *params, dds_router_processor_t *processor, void **state)
+{
+  dds_router_output_t *output = dds_router_processor_output (processor, 0);
+  const dds_return_t rc = dds_router_output_set_type (output, &RouterTest_Keyed_desc, NULL);
+  if (rc != DDS_RETCODE_OK)
+    return rc;
+  struct wake *s = calloc (1, sizeof (*s));
+  if (s == NULL)
+    return DDS_RETCODE_OUT_OF_RESOURCES;
+  s->processor = processor;
+  s->output = output;
+  s->fail = dds_router_params_attr (params, "fail") != NULL;
+  ddsrt_mutex_init (&s->lock);
+  /* not a problem that it isn't running yet, and it never will if only validating */
+  dds_router_processor_wake (processor);
+  *state = s;
+  return DDS_RETCODE_OK;
+}
+
+static uint32_t wake_thread (void *arg)
+{
+  struct wake *s = arg;
+  ddsrt_mutex_lock (&s->lock);
+  while (!s->stop)
+  {
+    if (s->value < 1000)
+      s->value++;
+    dds_router_processor_wake (s->processor);
+    ddsrt_mutex_unlock (&s->lock);
+    dds_sleepfor (DDS_USECS (100));
+    ddsrt_mutex_lock (&s->lock);
+  }
+  ddsrt_mutex_unlock (&s->lock);
+  return 0;
+}
+
+static dds_return_t wake_start (void *state)
+{
+  struct wake *s = state;
+  ddsrt_threadattr_t attr;
+  if (s->fail)
+    return DDS_RETCODE_NO_CONNECTION;
+  ddsrt_threadattr_init (&attr);
+  const dds_return_t rc = ddsrt_thread_create (&s->thread, "wake", &attr, wake_thread, s);
+  s->started = (rc == DDS_RETCODE_OK);
+  return rc;
+}
+
+static void wake_on_wake (void *state)
+{
+  struct wake *s = state;
+  if (!s->started)
+    abort ();
+  ddsrt_mutex_lock (&s->lock);
+  const RouterTest_Keyed data = { .id = 1, .value = s->value };
+  ddsrt_mutex_unlock (&s->lock);
+  if (dds_router_output_write (s->output, &data, DDS_ROUTER_STATUS_DATA) != DDS_RETCODE_OK)
+    abort ();
+}
+
+static void wake_destroy (void *state)
+{
+  struct wake *s = state;
+  if (s->started)
+  {
+    ddsrt_mutex_lock (&s->lock);
+    s->stop = true;
+    ddsrt_mutex_unlock (&s->lock);
+    (void) ddsrt_thread_join (s->thread, NULL);
+  }
+  dds_router_processor_wake (s->processor);
+  ddsrt_mutex_destroy (&s->lock);
+  free (s);
+}
+
+static const dds_router_processor_ops_t wake_ops = {
+  .create = wake_create,
+  .destroy = wake_destroy,
+  .start = wake_start,
+  .on_wake = wake_on_wake
+};
+
 DDS_ROUTER_DECLARE_PLUGIN (test_plugin);
 
 dds_return_t test_plugin_create_router_plugin (dds_router_registry_t *registry, uint32_t abi_version, const dds_router_params_t *params)
@@ -257,7 +355,8 @@ dds_return_t test_plugin_create_router_plugin (dds_router_registry_t *registry, 
   if ((rc = dds_router_register_transform (registry, "SetValue", &set_value_ops, sizeof (set_value_ops))) != DDS_RETCODE_OK ||
       (rc = dds_router_register_transform (registry, "AddOne", &add_one_ops, sizeof (add_one_ops))) != DDS_RETCODE_OK ||
       (rc = dds_router_register_transform (registry, "DropOdd", &drop_odd_ops, sizeof (drop_odd_ops))) != DDS_RETCODE_OK ||
-      (rc = dds_router_register_processor (registry, "Sum", &sum_ops, sizeof (sum_ops))) != DDS_RETCODE_OK)
+      (rc = dds_router_register_processor (registry, "Sum", &sum_ops, sizeof (sum_ops))) != DDS_RETCODE_OK ||
+      (rc = dds_router_register_processor (registry, "Wake", &wake_ops, sizeof (wake_ops))) != DDS_RETCODE_OK)
     return rc;
   return DDS_RETCODE_OK;
 }

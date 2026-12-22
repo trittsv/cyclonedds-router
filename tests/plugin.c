@@ -66,7 +66,7 @@ static dds_router_t *start_router (const char *plugins, const char *components)
 }
 
 /* Processors instead of routes */
-static dds_router_t *start_processors (const char *plugins, const char *processors)
+static char *create_processors_config (const char *plugins, const char *processors)
 {
   char *config1 = test_domain_config (1), *config2 = test_domain_config (2), *config;
   (void) ddsrt_asprintf (&config,
@@ -75,7 +75,12 @@ static dds_router_t *start_processors (const char *plugins, const char *processo
     "<Processors>%s</Processors></CycloneDDSRouter>", plugins, config1, config2, processors);
   ddsrt_free (config1);
   ddsrt_free (config2);
-  return start_router_config (config);
+  return config;
+}
+
+static dds_router_t *start_processors (const char *plugins, const char *processors)
+{
+  return start_router_config (create_processors_config (plugins, processors));
 }
 
 static void write (const struct test_type *type, dds_entity_t wr, uint32_t key, int32_t value)
@@ -566,6 +571,43 @@ CU_Test (router_plugin, aggregate, .fini = test_fini, .timeout = 60)
     }
     CU_ASSERT_FATAL (summary.robots == expected[i].robots && summary.min_battery == expected[i].min_battery);
   }
+  dds_router_delete (router);
+}
+
+CU_Test (router_plugin, wake, .fini = test_fini, .timeout = 60)
+{
+  const dds_entity_t app2 = test_create_participant (2);
+  const dds_entity_t rd = dds_create_reader (app2, dds_create_topic (app2, &RouterTest_Keyed_desc, "out", NULL, NULL), NULL, NULL);
+  CU_ASSERT_GT_FATAL (rd, 0);
+  dds_router_t *router = start_processors (TEST, "<Wake name=\"p\"><Output domain=\"dst\" topic=\"out\"/></Wake>");
+  int32_t value = 0;
+  const dds_time_t t_end = dds_time () + 2 * TEST_TIMEOUT;
+  while (value < 1000 && dds_time () < t_end)
+  {
+    RouterTest_Keyed data;
+    void *sample = &data;
+    dds_sample_info_t si;
+    if (dds_take (rd, &sample, &si, 1, 1) != 1)
+      dds_sleepfor (DDS_MSECS (1));
+    else if (si.valid_data)
+    {
+      CU_ASSERT_GEQ_FATAL (data.value, value);
+      value = data.value;
+    }
+  }
+  CU_ASSERT_EQ_FATAL (value, 1000);
+  dds_router_delete (router);
+}
+
+CU_Test (router_plugin, start_fails)
+{
+  dds_router_t *router;
+  char *config = create_processors_config (TEST, "<Wake name=\"p\" fail=\"1\"><Output domain=\"dst\" topic=\"out\"/></Wake>");
+  dds_return_t rc = dds_router_create (&router, 1, (const char * const *) &config);
+  CU_ASSERT_EQ_FATAL (rc, DDS_RETCODE_OK); /* isn't started yet */
+  ddsrt_free (config);
+  rc = dds_router_start (router);
+  CU_ASSERT_EQ_FATAL (rc, DDS_RETCODE_NO_CONNECTION);
   dds_router_delete (router);
 }
 

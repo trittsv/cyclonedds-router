@@ -65,14 +65,43 @@ struct dds_router_processor {
   struct dds_router_output *outputs;
 
   ddsrt_mutex_t lock; /* held while calling the plugin */
-  ddsrt_cond_wctime_t cond;
   bool running;
-  bool stop;
   ddsrt_thread_t thread;
   dds_duration_t period; /* DDS_INFINITY if there is no timer */
   dds_time_t t_timer;
   dds_time_t t_liveliness; /* when to assert the liveliness of a writer */
+
+  /* What the thread has to do. The other lock can't be used for this: threads of the plugin may hold a lock
+     that the plugin also needs while the router calls it. */
+  ddsrt_mutex_t signal_lock;
+  ddsrt_cond_wctime_t signal_cond;
+  uint32_t signals;
 };
+
+#define SIGNAL_CHECK (1u << 0) /* one of the times changed */
+#define SIGNAL_WAKE  (1u << 1)
+#define SIGNAL_STOP  (1u << 2)
+
+static void signal_thread (struct dds_router_processor *p, uint32_t signal)
+{
+  ddsrt_mutex_lock (&p->signal_lock);
+  p->signals |= signal;
+  ddsrt_cond_wctime_signal (&p->signal_cond);
+  ddsrt_mutex_unlock (&p->signal_lock);
+}
+
+/* Returns the signals since the last time, 0 if there are none until then */
+static uint32_t wait_for_signal (struct dds_router_processor *p, dds_time_t until)
+{
+  const ddsrt_wctime_t t = { until };
+  ddsrt_mutex_lock (&p->signal_lock);
+  while (p->signals == 0 && ddsrt_cond_wctime_waituntil (&p->signal_cond, &p->signal_lock, t))
+    ;
+  const uint32_t signals = p->signals;
+  p->signals = 0;
+  ddsrt_mutex_unlock (&p->signal_lock);
+  return signals;
+}
 
 static dds_time_t min_time (dds_time_t a, dds_time_t b)
 {
@@ -128,7 +157,7 @@ static void output_writer_create (struct dds_router_output *output, struct outpu
   if (ow->w.assert_at < output->processor->t_liveliness)
   {
     output->processor->t_liveliness = ow->w.assert_at;
-    ddsrt_cond_wctime_signal (&output->processor->cond);
+    signal_thread (output->processor, SIGNAL_CHECK);
   }
 }
 
@@ -284,9 +313,12 @@ static void assert_liveliness (struct dds_router_processor *p, dds_time_t tnow)
 static uint32_t processor_thread (void *varg)
 {
   struct dds_router_processor *p = varg;
-  ddsrt_mutex_lock (&p->lock);
-  while (!p->stop)
+  uint32_t signals = 0;
+  while (!(signals & SIGNAL_STOP))
   {
+    ddsrt_mutex_lock (&p->lock);
+    if ((signals & SIGNAL_WAKE) && p->ops->on_wake)
+      p->ops->on_wake (p->state);
     const dds_time_t tnow = dds_time ();
     if (tnow >= p->t_liveliness)
       assert_liveliness (p, tnow);
@@ -296,12 +328,11 @@ static uint32_t processor_thread (void *varg)
       p->t_timer += ((tnow - p->t_timer) / p->period + 1) * p->period;
       if (p->ops->on_timer)
         p->ops->on_timer (p->state);
-      continue;
     }
-    const ddsrt_wctime_t t = { min_time (p->t_timer, p->t_liveliness) };
-    (void) ddsrt_cond_wctime_waituntil (&p->cond, &p->lock, t);
+    const dds_time_t until = min_time (p->t_timer, p->t_liveliness);
+    ddsrt_mutex_unlock (&p->lock);
+    signals = wait_for_signal (p, until);
   }
-  ddsrt_mutex_unlock (&p->lock);
   return 0;
 }
 
@@ -343,7 +374,8 @@ dds_return_t dds__router_processor_new (struct dds_router_processor **processor,
   p->period = DDS_INFINITY;
   p->t_timer = p->t_liveliness = DDS_NEVER;
   ddsrt_mutex_init (&p->lock);
-  ddsrt_cond_wctime_init (&p->cond);
+  ddsrt_mutex_init (&p->signal_lock);
+  ddsrt_cond_wctime_init (&p->signal_cond);
   const dds_return_t rc = processor_init (p);
   if (rc != DDS_RETCODE_OK)
   {
@@ -358,6 +390,11 @@ dds_return_t dds__router_processor_start (struct dds_router_processor *processor
 {
   ddsrt_threadattr_t attr;
   dds_return_t rc;
+  if (processor->ops->start && (rc = processor->ops->start (processor->state)) != DDS_RETCODE_OK)
+  {
+    DDS_ERROR ("%s: can't be started: %s\n", processor->config.processor->name, dds_strretcode (rc));
+    return rc;
+  }
   ddsrt_threadattr_init (&attr);
   if (processor->period != DDS_INFINITY)
     processor->t_timer = dds_time () + processor->period;
@@ -381,10 +418,7 @@ void dds__router_processor_free (struct dds_router_processor *processor)
     input_fini (&processor->inputs[i]);
   if (processor->running)
   {
-    ddsrt_mutex_lock (&processor->lock);
-    processor->stop = true;
-    ddsrt_cond_wctime_signal (&processor->cond);
-    ddsrt_mutex_unlock (&processor->lock);
+    signal_thread (processor, SIGNAL_STOP);
     (void) ddsrt_thread_join (processor->thread, NULL);
   }
   if (processor->created && processor->ops->destroy)
@@ -394,7 +428,8 @@ void dds__router_processor_free (struct dds_router_processor *processor)
   dds__router_types_fini (&processor->types);
   ddsrt_free (processor->inputs);
   ddsrt_free (processor->outputs);
-  ddsrt_cond_wctime_destroy (&processor->cond);
+  ddsrt_cond_wctime_destroy (&processor->signal_cond);
+  ddsrt_mutex_destroy (&processor->signal_lock);
   ddsrt_mutex_destroy (&processor->lock);
   ddsrt_free (processor);
 }
@@ -425,8 +460,13 @@ dds_return_t dds_router_processor_set_timer (dds_router_processor_t *processor, 
     return DDS_RETCODE_BAD_PARAMETER;
   processor->period = period;
   processor->t_timer = (period == DDS_INFINITY) ? DDS_NEVER : dds_time () + period;
-  ddsrt_cond_wctime_signal (&processor->cond);
+  signal_thread (processor, SIGNAL_CHECK);
   return DDS_RETCODE_OK;
+}
+
+void dds_router_processor_wake (dds_router_processor_t *processor)
+{
+  signal_thread (processor, SIGNAL_WAKE);
 }
 
 dds_return_t dds_router_output_forward (dds_router_output_t *output, const dds_router_sample_t *sample)

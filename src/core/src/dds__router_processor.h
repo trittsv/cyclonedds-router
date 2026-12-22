@@ -23,7 +23,7 @@ extern "C" {
 /* An instance of a processor from a plugin, with its inputs and outputs.
 
    There is an edge for each source domain of each input, with the processor as its sink. A lock
-   ensures that only one of them, or the thread for the timer, calls the plugin at the same time. */
+   ensures that only one of them, or the thread for the timer and for waking it up, calls the plugin at the same time. */
 
 struct dds__router_processor_config {
   const struct dds_router_registry *registry;
