@@ -12,6 +12,7 @@
 #
 """Reports the failed tests in the JUnit file of ctest as annotations of GitHub Actions, these are shown on
 the page of the run."""
+import os
 import re
 import sys
 import xml.etree.ElementTree as ET
@@ -25,6 +26,9 @@ if failed:
 # there is a limit of 10 for each step
 for test in failed[:9]:
     text = re.sub(r"[^\x20-\x7e\n]", "", test.findtext("system-out") or "no output")
+    # the interesting part of what the sanitizers report
+    text = re.sub(r" \(BuildId: \w+\)| \([^ ()]*\+0x[0-9a-f]+\)", "", text).replace(os.getcwd() + "/", "")
+    text = re.sub(r"\n +#([5-9]|\d\d) .*", "", text)
     if len(text) > LIMIT:
         text = text[:LIMIT // 2] + "\n[...]\n" + text[-LIMIT // 2:]
     text = text.replace("%", "%25").replace("\n", "%0A")

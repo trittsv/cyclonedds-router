@@ -78,6 +78,10 @@ find_program(XMLLINT xmllint)
 foreach(config ${example_configs})
   get_filename_component(name "${config}" NAME_WE)
   add_test(NAME example_${name} COMMAND cyclonedds-router --check -c "${config}")
+  if(UNIX AND NOT APPLE)
+    # with the address sanitizer the rpath isn't used for loading plugins
+    set_tests_properties(example_${name} PROPERTIES ENVIRONMENT "LD_LIBRARY_PATH=${CMAKE_LIBRARY_OUTPUT_DIRECTORY}:$ENV{LD_LIBRARY_PATH}")
+  endif()
   if(XMLLINT)
     add_test(NAME example_${name}_schema COMMAND
       ${XMLLINT} --noout --schema "${PROJECT_SOURCE_DIR}/etc/cyclonedds-router.xsd" "${config}")

@@ -65,6 +65,11 @@ jobs:
           SANITIZER: ${{ matrix.config.sanitizer }}
           ASAN_OPTIONS: detect_leaks=0 # idlc is run during the build
 
+      # Windows has no equivalent of an rpath, the tests use the path at the time of configuring
+      - name: Set the path for libraries
+        if: runner.os == 'Windows'
+        run: cygpath -w "$PWD/cyclonedds-install/bin" >> "$GITHUB_PATH"
+
       - name: Configure
         run: |
           cmake -S . -B build \
@@ -79,11 +84,6 @@ jobs:
         run: cmake --build build --config ${{ matrix.config.build_type }} --parallel 4 --target install
         env:
           ASAN_OPTIONS: detect_leaks=0 # idlc is run during the build
-
-      # Windows has no equivalent of an rpath
-      - name: Set the path for libraries
-        if: runner.os == 'Windows'
-        run: cygpath -w "$PWD/cyclonedds-install/bin" >> "$GITHUB_PATH"
 
       - name: Test
         run: ctest --test-dir build --build-config ${{ matrix.config.build_type }} --parallel 4 --output-on-failure --output-junit results.xml

@@ -2,3 +2,8 @@
 # the thread sanitizer doesn't understand. Only races where the access itself is in Cyclone are
 # suppressed: "race" would also hide the races in router code that is called by Cyclone.
 race_top:libddsc
+
+# On Linux the topmost function is the one of the sanitizer that replaces pthread_mutex_lock. This also hides
+# using a mutex of the router while it is created or destroyed, but nothing else.
+race:^ddsrt_mutex_lock$
+race:^ddsrt_mutex_destroy$
