@@ -171,9 +171,9 @@ Die Einstufung „korrekt“ gilt erst, wenn die Abnahmetests aus Abschnitt 13 f
 
 ### 6.2 Bridges: Reader und gespiegelte Writer
 
-- **Reader:** einer pro Kante und (Quelldomain, Topic, Typ, Partition-Set, QoS-Gruppe). Die Kanten einer Quelle teilen sich nichts, was der Router verwalten müsste. Die empfangenen Samples teilt Cyclone zwischen den Readern, sie werden nicht kopiert. Eine Quelle sieht dafür pro Kante einen Reader und bekommt von jedem eigene Bestätigungen. Historische Daten beim Matchen erhält jeder Reader einzeln.
+- **Reader:** einer pro Kante und Writer-Gruppe. Eine Gruppe sind alle Writer mit gleichem Topic, Typ, Key-Art, Reliability, Durability (volatil oder nicht) und Ownership. Die Partition gehört nicht dazu, der Reader nutzt `*`. Eine Bridge entsteht mit dem ersten Writer ihrer Gruppe und verschwindet nach dem letzten. Die Kanten einer Quelle teilen sich nichts, was der Router verwalten müsste. Die empfangenen Samples teilt Cyclone zwischen den Readern, sie werden nicht kopiert. Eine Quelle sieht dafür pro Kante einen Reader und bekommt von jedem eigene Bestätigungen. Historische Daten beim Matchen erhält jeder Reader einzeln.
 - **Writer:** **einer pro Quell-Writer und Kante**, der den Quell-Writer spiegelt. Er übernimmt dessen QoS (danach wirken Overrides aus Plugins), auch Ownership-Strength und `WRITER_DATA_LIFECYCLE`. Verschwindet der Quell-Writer, wird der Spiegel gelöscht. Unregister bzw. Dispose der Instanzen erledigt dann Cyclone. Das kostet mehr Entities, erspart aber jede eigene Logik für Lebenszyklus, Liveliness und Ownership.
-- **Quellzuordnung:** Jedes Sample trägt die Writer-GUID seiner Quelle und geht an genau deren Spiegel. Matchen mehrere Router-Reader dieselbe Publikation (überlappende Partitionen, Wildcards), nimmt die Bridge nur die Kopie über den zugewiesenen Reader an.
+- **Quellzuordnung:** Jedes Sample trägt die Writer-GUID seiner Quelle und geht an genau deren Spiegel. Matchen mehrere Router-Reader dieselbe Publikation (ein Best-Effort-Reader matcht auch zuverlässige Writer), leitet nur die Bridge der passenden Gruppe weiter. Die anderen ignorieren und zählen die Kopie.
 - **QoS des Quell-Writers:** Der Reader-Cache erfährt nur die Identität des Writers. Partition und QoS liest die Bridge aus `DCPSPublication`. Cyclone trägt einen Writer dort ein, bevor es ihn mit Readern matcht, also sind sie immer vor seinen Daten da. Sie bleiben lesbar, bis die Bridge alle Daten des Writers verarbeitet hat, auch wenn er schon weg ist. Fehlen sie dennoch, wird das Sample verworfen und gezählt, nie der Default-Partition zugeordnet.
 - **Zeitpunkt:** Der Spiegel entsteht, sobald der Quell-Writer matcht, nicht erst beim ersten Sample. Zuverlässige Daten hält Cyclone zurück, bis alle dem Router bekannten Ziel-Reader sie bestätigt haben, auch beim Löschen des Spiegels (begrenzt durch Cyclones Linger-Zeit). Reader, die der Router noch nicht kennt, z. B. direkt nach seinem Start, sind Late Joiner. Dasselbe gilt ohne Router.
 - **Liveliness:** Bei manueller Liveliness erneuert die Bridge die des Spiegels, solange die Quelle lebt. Eine Erneuerung ohne Daten sieht der Router an der Quelle nicht, nur deren Ausbleiben.
@@ -190,7 +190,8 @@ Die Einstufung „korrekt“ gilt erst, wenn die Abnahmetests aus Abschnitt 13 f
 - **Zuverlässige Quellen werden dadurch nicht gebremst.** Ist der Router dauerhaft zu langsam, gehen Samples verloren, auch bei `RELIABLE` mit `KEEP_ALL`. Das ist am Zähler sichtbar.
 - **Komponenten-Instanzen gehören zu genau einer Kante** und werden nur von deren Worker aufgerufen. Plugins brauchen deshalb keine eigene Synchronisierung, und es gibt kein Sessions- oder Thread-Pool-Konzept.
 - **Processors** haben einen eigenen Worker pro Instanz. Ihre Callbacks laufen nie gleichzeitig.
-- **Discovery und `on_endpoint`** laufen auf einem eigenen Thread.
+- **Discovery und `on_endpoint`** laufen ebenfalls auf dem Worker der Kante. Er hat einen einzigen Reader auf `DCPSPublication` für alle Bridges. Ein Reader oder Thread pro Bridge würde bei vielen Topics quadratisch Speicher kosten (siehe [Bericht](spike-report.md)).
+- **Preis des gemeinsamen Workers:** Blockiert ein Schreibaufruf, wartet die ganze Kante, also auch ihre anderen Topics. Andere Kanten laufen weiter.
 
 ### 6.4 Processors (n Inputs → m Outputs)
 
@@ -536,7 +537,9 @@ Die Tests stammen überwiegend aus dem [Review](architecture-review.md) und lauf
 | Mindestversion Cyclone | Aktuelle Release-Linie (TypeInfo, TypeLookup, Dynamic Types, `dds_forwardcdr`) |
 | Name des Executables | `cyclonedds-router`, um Verwechslung mit eProsimas `ddsrouter` zu vermeiden |
 | Gleiche Domain-ID in zwei Netzen | Cyclone erlaubt jede Domain-ID pro Prozess nur einmal. Lösung oder dokumentierte Einschränkung? |
-| Entities bei der Spiegelung pro Writer | Ein Writer pro Quell-Writer und Kante kann bei großen Systemen viele Entities erzeugen. Im Spike messen. Nur wenn das nicht trägt: ein Writer pro Quelldomain mit eigener Lebenszyklus-Logik |
+| Entities bei der Spiegelung pro Writer | Gemessen, trägt: rund 19 kB pro Topic mit einem Writer, bis 1000 Topics konstant ([Bericht](spike-report.md)). Nicht gemessen ist die Last für die Discovery der anderen Teilnehmer |
+| Writer mit Wildcard-Partition | Cyclone matcht zwei Wildcards nicht miteinander. Ein Writer, dessen Partitionen alle Wildcards enthalten, wird vom Reader mit `*` nicht erfasst und nicht weitergeleitet |
+| Kurzlebige Writer | Der erste Writer einer Gruppe löst erst das Anlegen der Bridge aus. Verschwindet er sofort wieder, können seine Daten verloren gehen |
 | TypeInformation am Ziel | Der Opaque-Sertype veröffentlicht noch keine TypeInformation. Ziel-Reader matchen über den Typnamen, mit `force_type_validation` gar nicht. Zu klären beim Type Resolver: die TypeInformation der Quelle weitergeben |
 | QoS-Änderungen der Quelle | Ändert ein Quell-Writer seine QoS zur Laufzeit (z. B. Ownership-Strength), behält der Spiegel die alte. Zu klären: übernehmen oder Spiegel neu anlegen |
 | Blockieren beim Löschen | Bestätigt ein Ziel-Reader nicht, blockiert das Löschen jedes Spiegels den Worker bis zur Linger-Zeit (Standard 1 s). Bei vielen gleichzeitig verschwindenden Writern summiert sich das |

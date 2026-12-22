@@ -96,7 +96,7 @@ Ziel: Das riskanteste Stück zuerst klären, bevor eine öffentliche API festgel
 - **`block` gestrichen:** Es müsste Cyclones Empfangs-Thread anhalten.
 - **n:m:** Fan-out und Fan-in geprüft mit 3 → 4,5 und 4,5 → 9. Weitergeleitete Daten laufen nicht über eine Zwischendomain weiter (Architektur 6.2).
 
-**Stand AP 1.5 und 1.6:** Messungen und Entscheidungen stehen im [Bericht](spike-report.md). Vor Phase 2 wird auf einen Worker pro Kante umgestellt.
+**Stand AP 1.5 und 1.6:** Messungen und Entscheidungen stehen im [Bericht](spike-report.md). Aus den Messungen folgte ein Worker pro Kante. Er ist umgesetzt (`src/core/src/edge.c`) und nimmt aus AP 2.2 und 2.3 vorweg: Reader auf `DCPSPublication`, Bridges pro Writer-Gruppe, Zuordnung der Quelle.
 
 ### Gate G1
 
