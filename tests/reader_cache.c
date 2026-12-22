@@ -141,7 +141,7 @@ CU_Test (router_reader_cache, writer_deleted, .fini = test_fini, .timeout = 30)
   wait_received (cr.rhc, 2);
   dds_return_t rc = dds_delete (wr1);
   CU_ASSERT_EQ_FATAL (rc, 0);
-  wait_writer_lost (cr.rd, 2, 1);
+  test_wait_writer_lost (cr.rd, 2, 1);
   apply (type, dds_write, wr2, 1, 21);
 
   struct dds__router_event events[MAX_EVENTS];
@@ -212,7 +212,7 @@ static void overflow (enum dds__router_overflow strategy, const char *expected)
   wait_received (cr.rhc, 1);
   const dds_return_t rc = dds_delete (wr1);
   CU_ASSERT_EQ_FATAL (rc, 0);
-  wait_writer_lost (cr.rd, 2, 1);
+  test_wait_writer_lost (cr.rd, 2, 1);
   for (int32_t i = 1; i < 10; i++)
     apply (type, dds_write, wr2, 1, i);
   wait_received (cr.rhc, 10);

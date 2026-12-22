@@ -46,12 +46,4 @@ void check_events (struct dds__router_event *events, uint32_t n, dds_entity_t ty
 /** @brief Combination of take_n and check_events */
 void expect_events (const struct cache_reader *cr, dds_entity_t typed_endpoint, const struct test_type *type, uint32_t n, const char *expected);
 
-/**
- * @brief Waits until the reader has matched a total number of writers, of which some remain
- *
- * In contrast with the list of matched publications the status is updated after the reader's
- * history cache has been informed.
- */
-void wait_writer_lost (dds_entity_t rd, uint32_t total, uint32_t current);
-
 #endif /* EVENTS_H */

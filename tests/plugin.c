@@ -10,6 +10,9 @@
 
 #include <stdio.h>
 #include <string.h>
+#if defined (__APPLE__)
+#include <dlfcn.h>
+#endif
 
 #include "dds/ddsrt/environ.h"
 #include "dds/ddsrt/heap.h"
@@ -17,6 +20,7 @@
 #include "dds/ddsrt/log.h"
 #include "dds/router/router.h"
 
+#include "Fleet.h"
 #include "TestTypes.h"
 #include "test_common.h"
 
@@ -38,20 +42,38 @@ static char *create_config (const char *plugins, const char *routes)
   return config;
 }
 
+static dds_router_t *start_router_config (char *config)
+{
+  dds_router_t *router;
+  dds_return_t rc = dds_router_create (&router, 1, (const char * const *) &config);
+  CU_ASSERT_EQ_FATAL (rc, DDS_RETCODE_OK);
+  ddsrt_free (config);
+  rc = dds_router_start (router);
+  CU_ASSERT_EQ_FATAL (rc, DDS_RETCODE_OK);
+  return router;
+}
+
 /* A single route from wire domain 1 to 2 */
 static dds_router_t *start_router (const char *plugins, const char *components)
 {
   char *route;
   (void) ddsrt_asprintf (&route, "<Route name=\"r\" from=\"src\" to=\"dst\">%s</Route>", components);
-  char *config = create_config (plugins, route);
-  dds_router_t *router;
-  dds_return_t rc = dds_router_create (&router, 1, (const char * const *) &config);
-  CU_ASSERT_EQ_FATAL (rc, DDS_RETCODE_OK);
-  ddsrt_free (config);
+  dds_router_t *router = start_router_config (create_config (plugins, route));
   ddsrt_free (route);
-  rc = dds_router_start (router);
-  CU_ASSERT_EQ_FATAL (rc, DDS_RETCODE_OK);
   return router;
+}
+
+/* Processors instead of routes */
+static dds_router_t *start_processors (const char *plugins, const char *processors)
+{
+  char *config1 = test_domain_config (1), *config2 = test_domain_config (2), *config;
+  (void) ddsrt_asprintf (&config,
+    "<CycloneDDSRouter><Plugins>%s</Plugins>"
+    "<Domains><Domain name=\"src\" id=\"101\">%s</Domain><Domain name=\"dst\" id=\"102\">%s</Domain></Domains>"
+    "<Processors>%s</Processors></CycloneDDSRouter>", plugins, config1, config2, processors);
+  ddsrt_free (config1);
+  ddsrt_free (config2);
+  return start_router_config (config);
 }
 
 static void write (const struct test_type *type, dds_entity_t wr, uint32_t key, int32_t value)
@@ -321,6 +343,194 @@ CU_Test (router_plugin, needs_type, .fini = test_fini, .timeout = 60)
   }
 }
 
+static void apply (const struct test_type *type, dds_return_t (*operation) (dds_entity_t wr, const void *data), dds_entity_t wr, uint32_t key, int32_t value)
+{
+  const dds_return_t rc = type->apply (operation, wr, key, value);
+  CU_ASSERT_EQ_FATAL (rc, 0);
+}
+
+static void delete (dds_entity_t entity)
+{
+  const dds_return_t rc = dds_delete (entity);
+  CU_ASSERT_EQ_FATAL (rc, 0);
+}
+
+/* Multiple inputs and outputs, data written by the processor, and retaining samples */
+CU_Test (router_plugin, processor, .fini = test_fini, .timeout = 60)
+{
+  const struct test_type *type = &test_types[0];
+  const dds_entity_t app1 = test_create_participant (1), app2 = test_create_participant (2);
+  dds_router_t *router = start_processors (TEST STD,
+    "<Sum name=\"p\"><Input name=\"1\" domains=\"src\" topic=\"a*\"/><Input name=\"2\" domains=\"src,dst\" topic=\"b\"/>"
+      "<Output name=\"sum\" domain=\"src\" topic=\"sum\"><Partition><Prefix>${target.name}</Prefix></Partition></Output>"
+      "<Output name=\"copy\" domain=\"dst\" topic=\"copy_${source.name}\"/></Sum>");
+  /* the output can be in the same domain */
+  const dds_entity_t rd_sum = test_create_reader (app1, type, "sum", "src");
+  const dds_entity_t rd_copy = test_create_reader (app2, type, "copy_src", NULL), rd_copy_dst = test_create_reader (app2, type, "copy_dst", NULL);
+  test_wait_matched (rd_sum, 1);
+  const dds_entity_t wr_a = test_create_writer (app1, type, "a1", NULL);
+  const dds_entity_t wr_b1 = test_create_writer (app1, type, "b", NULL), wr_b2 = test_create_writer (app2, type, "b", NULL);
+  const dds_entity_t wr_c = test_create_writer (app1, type, "c", NULL);
+  const dds_entity_t wr_other = test_create_writer (app1, &test_types[1], "a2", NULL);
+  test_wait_matched (wr_a, 1);
+  test_wait_matched (wr_b1, 1);
+  test_wait_matched (wr_b2, 1);
+  test_wait_matched (wr_other, 1);
+  apply (type, dds_write, wr_a, 7, 1);
+  test_expect (rd_sum, type, "1=1");
+  apply (type, dds_write, wr_b1, 7, 10);
+  test_expect (rd_sum, type, "2=11");
+  apply (type, dds_write, wr_b2, 8, 100);
+  test_expect (rd_sum, type, "2=111");
+  apply (type, dds_write, wr_c, 7, 1000);
+  apply (&test_types[1], dds_write, wr_other, 7, 1000);
+  test_expect (rd_sum, type, "");
+  apply (type, dds_dispose, wr_a, 7, 0);
+  test_expect (rd_sum, type, "1!");
+  test_expect (rd_copy, type, "");
+  delete (wr_b1);
+  test_wait_writer_lost (rd_copy, 1, 0);
+  test_expect (rd_sum, type, "2?");
+  test_expect (rd_copy, type, "7=10?");
+  /* when stopping all source writers are lost */
+  dds_router_delete (router);
+  test_wait_writer_lost (rd_copy, 2, 0);
+  test_wait_writer_lost (rd_copy_dst, 1, 0);
+  test_expect (rd_copy, type, "7=1!");
+  test_expect (rd_copy_dst, type, "8=100?");
+}
+
+static void sleep_period (void)
+{
+  dds_sleepfor (DDS_MSECS (1100));
+}
+
+/* Only the last sample of each instance is forwarded, and nothing is lost at the end */
+CU_Test (router_plugin, latest, .fini = test_fini, .timeout = 60)
+{
+  const struct test_type *type = &test_types[0];
+  const dds_entity_t app1 = test_create_participant (1), app2 = test_create_participant (2);
+  dds_router_t *router = start_processors ("<Plugin type=\"std_processors\"/>" STD,
+    "<Latest name=\"p\" period=\"1s\"><Input domains=\"src\" topic=\"*\"/><Output domain=\"dst\"/>"
+      "<Output domain=\"dst\"><TopicRename prefix=\"x\"/></Output></Latest>");
+  const dds_entity_t wr = test_create_writer (app1, type, "topic", NULL), wr2 = test_create_writer (app1, type, "topic", NULL);
+  const dds_entity_t rd = test_create_reader (app2, type, "topic", NULL), rd_x = test_create_reader (app2, type, "xtopic", NULL);
+  test_wait_matched (wr, 1);
+  test_wait_matched (wr2, 1);
+  for (int32_t i = 1; i <= 100; i++)
+  {
+    apply (type, dds_write, wr, 1, i);
+    apply (type, dds_write, wr, 2, 100 + i);
+    apply (type, dds_write, wr2, 1, 200 + i);
+    dds_sleepfor (DDS_MSECS (25));
+  }
+  sleep_period ();
+  /* the number depends on when the period starts */
+  int n[3] = { 0, 0, 0 };
+  int32_t last[3] = { 0, 0, 0 };
+  void *samples[32] = { NULL };
+  dds_sample_info_t si[32];
+  const dds_return_t n_samples = dds_take (rd, samples, si, 32, 32);
+  CU_ASSERT_GT_FATAL (n_samples, 0);
+  for (dds_return_t i = 0; i < n_samples; i++)
+  {
+    uint32_t key;
+    int32_t value;
+    type->get (samples[i], &key, &value);
+    CU_ASSERT_FATAL (key == 1 || key == 2);
+    n[key]++;
+    last[key] = value;
+  }
+  (void) dds_return_loan (rd, samples, n_samples);
+  CU_ASSERT_FATAL (n[1] >= 3 && n[1] <= 5 && n[2] >= 3 && n[2] <= 5);
+  CU_ASSERT_FATAL (last[1] == 300 && last[2] == 200);
+  const dds_return_t n_x = dds_take (rd_x, samples, si, 32, 32);
+  CU_ASSERT_EQ_FATAL (n_x, n_samples);
+  (void) dds_return_loan (rd_x, samples, n_x);
+
+  /* without waiting for the end of the period */
+  apply (type, dds_write, wr, 2, 1);
+  apply (type, dds_dispose, wr, 2, 0);
+  test_expect (rd, type, "2=1!");
+  apply (type, dds_write, wr, 2, 2);
+  apply (type, dds_write, wr, 2, 3);
+  apply (type, dds_write, wr2, 3, 4);
+  delete (wr);
+  delete (wr2);
+  test_wait_writer_lost (rd, 2, 0);
+  test_expect (rd, type, "1? 2=3? 3=4?");
+  dds_router_delete (router);
+}
+
+/* The writer of an output is alive for as long as the source writer is, even without any data */
+CU_Test (router_plugin, processor_liveliness, .fini = test_fini, .timeout = 60)
+{
+  const struct test_type *type = &test_types[0];
+  const dds_entity_t app1 = test_create_participant (1), app2 = test_create_participant (2);
+  dds_router_t *router = start_processors ("<Plugin type=\"std_processors\"/>",
+    "<Latest name=\"p\" period=\"10ms\"><Input domains=\"src\" topic=\"topic\"/><Output domain=\"dst\"/></Latest>");
+  dds_qos_t *qos = test_create_qos ();
+  dds_qset_liveliness (qos, DDS_LIVELINESS_MANUAL_BY_TOPIC, DDS_MSECS (500));
+  const dds_entity_t wr = dds_create_writer (app1, dds_create_topic (app1, type->desc, "topic", NULL, NULL), qos, NULL);
+  CU_ASSERT_GT_FATAL (wr, 0);
+  dds_delete_qos (qos);
+  const dds_entity_t rd = test_create_reader (app2, type, "topic", NULL);
+  test_wait_matched (wr, 1);
+  apply (type, dds_write, wr, 1, 10);
+  test_wait_writer_lost (rd, 1, 1);
+  dds_liveliness_changed_status_t st;
+  for (int i = 0; i < 15; i++)
+  {
+    dds_return_t rc = dds_assert_liveliness (wr);
+    CU_ASSERT_EQ_FATAL (rc, 0);
+    dds_sleepfor (DDS_MSECS (100));
+    rc = dds_get_liveliness_changed_status (rd, &st);
+    CU_ASSERT_EQ_FATAL (rc, 0);
+    CU_ASSERT_FATAL (st.alive_count == 1 && st.not_alive_count == 0);
+  }
+  test_expect (rd, type, "1=10");
+  /* now it isn't asserted anymore */
+  test_wait_writer_lost (rd, 1, 0);
+  test_expect (rd, type, "1?");
+  dds_router_delete (router);
+}
+
+/* The example of a processor */
+CU_Test (router_plugin, aggregate, .fini = test_fini, .timeout = 60)
+{
+  const dds_entity_t app1 = test_create_participant (1), app2 = test_create_participant (2);
+  dds_router_t *router = start_processors ("<Plugin type=\"fleet_summary\"/>",
+    "<FleetSummary name=\"p\" period=\"50ms\"><Input domains=\"src\" topic=\"status\"/><Output domain=\"dst\" topic=\"summary\"/></FleetSummary>");
+  dds_qos_t *qos = test_create_qos ();
+  const dds_entity_t rd = dds_create_reader (app2, dds_create_topic (app2, &Fleet_Summary_desc, "summary", NULL, NULL), NULL, NULL);
+  dds_entity_t wrs[2];
+  for (int i = 0; i < 2; i++)
+    wrs[i] = dds_create_writer (app1, dds_create_topic (app1, &Fleet_Status_desc, "status", NULL, NULL), qos, NULL);
+  dds_delete_qos (qos);
+  static const struct { uint32_t robots; float min_battery; } expected[] = { { 1, 50 }, { 2, 20 }, { 1, 50 } };
+  for (size_t i = 0; i < sizeof (expected) / sizeof (expected[0]); i++)
+  {
+    if (i < 2)
+    {
+      const dds_return_t rc = dds_write (wrs[i], &(Fleet_Status) { .robot = (uint32_t) i, .battery = i ? 20 : 50 });
+      CU_ASSERT_EQ_FATAL (rc, 0);
+    }
+    else
+      delete (wrs[1]);
+    const dds_time_t t_end = dds_time () + TEST_TIMEOUT;
+    Fleet_Summary summary = { 0, 0 };
+    while ((summary.robots != expected[i].robots || summary.min_battery != expected[i].min_battery) && dds_time () < t_end)
+    {
+      void *sample = &summary;
+      dds_sample_info_t si;
+      (void) dds_take (rd, &sample, &si, 1, 1);
+      dds_sleepfor (DDS_MSECS (10));
+    }
+    CU_ASSERT_FATAL (summary.robots == expected[i].robots && summary.min_battery == expected[i].min_battery);
+  }
+  dds_router_delete (router);
+}
+
 static char messages[4096];
 
 static void collect_messages (void *arg, const dds_log_data_t *data)
@@ -330,10 +540,26 @@ static void collect_messages (void *arg, const dds_log_data_t *data)
   (void) snprintf (messages + len, sizeof (messages) - len, "%.*s", (int) data->size, data->message);
 }
 
+/* On macOS the address sanitizer doesn't notice that a library is unloaded. When another one is loaded at
+   the same address it reports valid accesses to the global variables of the latter. */
+static void keep_plugins_loaded (void)
+{
+#if defined (__APPLE__)
+  static const char *names[] = { "librouter_std_processors.dylib", "librouter_std_transforms.dylib", "librouter_test_plugin.dylib" };
+  for (size_t i = 0; i < sizeof (names) / sizeof (names[0]); i++)
+  {
+    const void *lib = dlopen (names[i], RTLD_NOW | RTLD_LOCAL);
+    CU_ASSERT_NEQ_FATAL (lib, NULL);
+  }
+#endif
+}
+
 /* All of these are found without starting the router */
-CU_Test (router_plugin, errors)
+CU_Test (router_plugin, errors, .init = keep_plugins_loaded)
 {
 #define ROUTE(components) "<Route name=\"r\" from=\"src\" to=\"dst\">" components "</Route>"
+#define PROCESSOR(xml) ROUTE ("") "</Routes><Processors>" xml "</Processors><Routes>"
+#define PROC "<Plugin type=\"std_processors\"/>"
 #define MESH(components) "<Mesh name=\"r\" domains=\"src,dst\">" components "</Mesh>"
   static const struct { const char *plugins, *routes, *error; } tests[] = {
     { "", ROUTE ("<TopicRename prefix=\"x\"/>"), "TopicRename: unknown component" },
@@ -361,7 +587,17 @@ CU_Test (router_plugin, errors)
     { STD, ROUTE ("<Qos><History kind=\"keep_some\"/></Qos>"), "History: invalid value" },
     { STD, ROUTE ("<Qos><History depth=\"0\"/></Qos>"), "History: invalid number" },
     { STD, ROUTE ("<Qos><Lifespan duration=\"5\"/></Qos>"), "Lifespan: invalid duration" },
-    { STD, ROUTE ("<Qos><Lifespan duration=\"5 parsecs\"/></Qos>"), "Lifespan: invalid duration" }
+    { STD, ROUTE ("<Qos><Lifespan duration=\"5 parsecs\"/></Qos>"), "Lifespan: invalid duration" },
+    { STD, ROUTE ("<Qos><Reliability kind=\"x\" max_blocking_time=\"1s\"/></Qos>"), "Reliability: invalid value" },
+    { "", PROCESSOR ("<X name=\"p\"/>"), "X: unknown processor" },
+    { TEST, PROCESSOR ("<AddOne name=\"p\"/>"), "AddOne: unknown processor" },
+    { TEST, ROUTE ("<Sum/>"), "Sum: unknown component" },
+    { TEST, PROCESSOR ("<Sum name=\"p\"/>"), "Sum: no sum" },
+    { TEST, PROCESSOR ("<Sum name=\"p\"><Output name=\"sum\" domain=\"dst\"/></Sum>"), "Output: requires an attribute \"topic\"" },
+    { TEST, PROCESSOR ("<Sum name=\"p\"><Output name=\"sum\" domain=\"dst\" topic=\"t\"><AddOne/></Output></Sum>"), "AddOne: not allowed in an output" },
+    { PROC, PROCESSOR ("<Latest name=\"p\"/>"), "requires an attribute \"period\"" },
+    { PROC, PROCESSOR ("<Latest name=\"p\" period=\"0s\"/>"), "requires an attribute \"period\"" },
+    { PROC, PROCESSOR ("<Latest name=\"p\" period=\"1s\"/>"), "requires at least one \"Output\"" }
   };
   for (size_t i = 0; i < sizeof (tests) / sizeof (tests[0]); i++)
   {

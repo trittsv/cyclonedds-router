@@ -94,6 +94,7 @@ endif()
 
 add_subdirectory(src)
 if(BUILD_TESTING)
+  add_subdirectory(examples/aggregate_c)
   add_subdirectory(examples/plugin_c)
   add_subdirectory(tests)
 endif()

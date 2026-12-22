@@ -1,0 +1,43 @@
+<!--
+  Copyright(c) 2026 Contributors to the Eclipse Foundation
+
+  This program and the accompanying materials are made available under the
+  terms of the Eclipse Public License v. 2.0 which is available at
+  http://www.eclipse.org/legal/epl-2.0, or the Eclipse Distribution License
+  v. 1.0 which is available at
+  http://www.eclipse.org/org/documents/edl-v10.php.
+
+  SPDX-License-Identifier: EPL-2.0 OR BSD-3-Clause
+-->
+<!-- Merges a topic of two robots into a single one, splits commands by partition, and reduces the rate
+     of a topic. -->
+<CycloneDDSRouter xmlns="https://cdds.io/router/config">
+  <Plugins>
+    <Plugin type="std_transforms"/>
+    <Plugin type="std_processors"/>
+  </Plugins>
+  <Domains>
+    <Domain name="fleet" id="3"/>
+    <Domain name="robot4" id="4"/>
+    <Domain name="robot5" id="5"/>
+  </Domains>
+  <Routes>
+    <!-- If the robots use the same keys the instances are combined as well. If that is not what you
+         want use something like <Partition><Prefix>${source.name}/</Prefix></Partition>. -->
+    <Route name="merge" from="robot4,robot5" to="fleet">
+      <Include topic="status"/>
+      <TopicRename match="status" replace="fleet/status"/>
+    </Route>
+    <!-- Each robot gets the commands written to the partition with its name, in the default partition -->
+    <Route name="split" from="fleet" to="robot4,robot5">
+      <Include topic="cmd"/>
+      <Partition unmatched="drop"><Map from="${target.name}" to=""/></Partition>
+    </Route>
+  </Routes>
+  <Processors>
+    <Latest name="pose" period="1s">
+      <Input domains="robot4,robot5" topic="pose"/>
+      <Output domain="fleet" topic="${source.name}/pose"/>
+    </Latest>
+  </Processors>
+</CycloneDDSRouter>

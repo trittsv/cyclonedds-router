@@ -25,6 +25,7 @@
 struct dds__router_type *dds__router_type_new (const dds_topic_descriptor_t *desc)
 {
   struct dds__router_type *type = ddsrt_calloc (1, sizeof (*type));
+  ddsrt_atomic_st32 (&type->refc, 1);
   type->desc = desc;
   if (dds_cdrstream_desc_from_topic_desc (&type->cdr, desc) != DDS_RETCODE_OK)
   {
@@ -36,9 +37,15 @@ struct dds__router_type *dds__router_type_new (const dds_topic_descriptor_t *des
   return type;
 }
 
+struct dds__router_type *dds__router_type_ref (struct dds__router_type *type)
+{
+  ddsrt_atomic_inc32 (&type->refc);
+  return type;
+}
+
 void dds__router_type_free (struct dds__router_type *type)
 {
-  if (type == NULL)
+  if (type == NULL || ddsrt_atomic_dec32_nv (&type->refc) > 0)
     return;
   dds_cdrstream_desc_fini (&type->cdr, &dds_cdrstream_default_allocator);
   if (type->type_info)

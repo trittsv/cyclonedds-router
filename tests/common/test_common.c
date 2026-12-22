@@ -95,6 +95,28 @@ void test_wait_matched (dds_entity_t endpoint, uint32_t n)
   CU_ASSERT_FATAL (matched);
 }
 
+struct lost_arg {
+  dds_entity_t rd;
+  uint32_t total;
+  uint32_t current;
+};
+
+static bool is_lost (void *varg)
+{
+  const struct lost_arg *arg = varg;
+  dds_subscription_matched_status_t st;
+  const dds_return_t rc = dds_get_subscription_matched_status (arg->rd, &st);
+  CU_ASSERT_EQ_FATAL (rc, 0);
+  return st.total_count == arg->total && st.current_count == arg->current;
+}
+
+void test_wait_writer_lost (dds_entity_t rd, uint32_t total, uint32_t current)
+{
+  struct lost_arg arg = { .rd = rd, .total = total, .current = current };
+  const bool ok = test_wait_until (is_lost, &arg, TEST_TIMEOUT);
+  CU_ASSERT_FATAL (ok);
+}
+
 static dds_return_t RouterTest_Keyed_apply (dds_return_t (*operation) (dds_entity_t wr, const void *data), dds_entity_t wr, uint32_t key, int32_t value)
 {
   RouterTest_Keyed sample;

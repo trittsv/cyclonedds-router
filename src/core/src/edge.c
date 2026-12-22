@@ -53,6 +53,7 @@ struct new_publications {
 
 struct dds__router_edge {
   struct dds__router_edge_config config;
+  bool needs_type;
   dds_guid_t own_guid; /* of the source participant */
   dds_entity_t publications; /* reader for DCPSPublication */
   /* Unread publications. Waiting for the DATA_AVAILABLE status of the reader instead doesn't work:
@@ -170,7 +171,10 @@ static void add_bridge (struct dds__router_edge *e, const struct dds__router_wri
     .target = e->config.target,
     .publications = e->publications,
     .group = group,
+    .source_domain = e->config.source_domain,
     .pipeline = e->config.pipeline,
+    .sink = e->config.sink,
+    .needs_type = e->needs_type,
     .type = type,
     .no_keyhash = e->config.no_keyhash,
     .max_samples = e->config.max_samples,
@@ -251,7 +255,7 @@ static bool try_add_bridge (struct dds__router_edge *e, const struct dds__router
   struct dds__router_type *type = group->typed ? get_type (e, group, request) : NULL;
   if (type == NULL && group->typed)
   {
-    if (dds__router_pipeline_needs_type (e->config.pipeline))
+    if (e->needs_type)
       return false;
     if (group->type_info != NULL && !timeout)
       return false;
@@ -341,7 +345,7 @@ static bool is_waiting (const struct dds__router_edge *e, const struct dds__rout
 
 static void init_group (const struct dds__router_edge *e, struct dds__router_writer_group *group, const dds_builtintopic_endpoint_t *ep)
 {
-  dds__router_writer_group_init (group, ep, dds__router_pipeline_needs_type (e->config.pipeline));
+  dds__router_writer_group_init (group, ep, e->needs_type);
 }
 
 /*** thread ***/
@@ -592,6 +596,7 @@ dds_return_t dds__router_edge_new (struct dds__router_edge **edge, const struct 
   struct dds__router_edge *e = ddsrt_malloc (sizeof (*e));
   memset (e, 0, sizeof (*e));
   e->config = *config;
+  e->needs_type = config->needs_type || dds__router_pipeline_needs_type (config->pipeline);
   e->next_timer = e->next_poll = DDS_NEVER;
   ddsrt_mutex_init (&e->lock);
   const dds_return_t rc = create_entities (e);

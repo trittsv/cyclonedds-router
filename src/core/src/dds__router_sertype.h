@@ -15,6 +15,7 @@
 
 #include "dds/dds.h"
 #include "dds/cdr/dds_cdrstream.h"
+#include "dds/ddsi/ddsi_keyhash.h"
 #include "dds/ddsi/ddsi_serdata.h"
 #include "dds/ddsi/ddsi_sertype.h"
 
@@ -63,6 +64,9 @@ bool dds__router_sertype_is_opaque (const struct ddsi_sertype *sertype);
 
 /** @brief Returns how the instance of a sample is identified */
 enum dds__router_identity dds__router_serdata_identity (const struct ddsi_serdata *serdata);
+
+/** @brief Returns the key hash: 0 if the topic has no key, not meaningful if the instance isn't identified */
+const ddsi_keyhash_t *dds__router_serdata_keyhash (const struct ddsi_serdata *serdata);
 
 /**
  * @brief Returns whether there is data that can be forwarded

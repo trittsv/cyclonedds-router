@@ -19,6 +19,7 @@
         <xs:element name="Plugins" type="plugins"/>
         <xs:element name="Domains" type="domains"/>
         <xs:element name="Routes" type="routes"/>
+        <xs:element name="Processors" type="processors"/>
       </xs:choice>
     </xs:complexType>
   </xs:element>
@@ -115,6 +116,55 @@
     <xs:attribute name="overflow" type="xs:string" default="drop-oldest">
       <xs:annotation><xs:documentation>Which samples to discard if the queue is full: drop-oldest or drop-newest</xs:documentation></xs:annotation>
     </xs:attribute>
+  </xs:complexType>
+
+  <xs:complexType name="processors">
+    <xs:annotation><xs:documentation>Components with any number of inputs and outputs. As in a route, only those of the plugins that come with the router are known here.</xs:documentation></xs:annotation>
+    <xs:choice minOccurs="0" maxOccurs="unbounded">
+      <xs:element name="Latest">
+        <xs:annotation><xs:documentation>Plugin std_processors. Forwards at most one sample for each instance in each period, the latest one.</xs:documentation></xs:annotation>
+        <xs:complexType>
+          <xs:complexContent>
+            <xs:extension base="processor">
+              <xs:attribute name="period" type="duration" use="required"/>
+            </xs:extension>
+          </xs:complexContent>
+        </xs:complexType>
+      </xs:element>
+    </xs:choice>
+  </xs:complexType>
+
+  <xs:complexType name="processor">
+    <xs:choice minOccurs="0" maxOccurs="unbounded">
+      <xs:element name="Input">
+        <xs:complexType>
+          <xs:attribute name="name" type="xs:string">
+            <xs:annotation><xs:documentation>For processors that treat their inputs differently</xs:documentation></xs:annotation>
+          </xs:attribute>
+          <xs:attribute name="domains" type="xs:string" use="required"/>
+          <xs:attribute name="topic" type="xs:string" use="required">
+            <xs:annotation><xs:documentation>Name of the topic, * matches any number of characters and ? a single one</xs:documentation></xs:annotation>
+          </xs:attribute>
+          <xs:attribute name="queue" type="xs:string" default="1000"/>
+          <xs:attribute name="overflow" type="xs:string" default="drop-oldest"/>
+        </xs:complexType>
+      </xs:element>
+      <xs:element name="Output">
+        <xs:complexType>
+          <xs:choice minOccurs="0" maxOccurs="unbounded">
+            <xs:element name="TopicRename" type="topicRename"/>
+            <xs:element name="Partition" type="partition"/>
+            <xs:element name="Qos" type="qos"/>
+          </xs:choice>
+          <xs:attribute name="name" type="xs:string"/>
+          <xs:attribute name="domain" type="xs:string" use="required"/>
+          <xs:attribute name="topic" type="xs:string">
+            <xs:annotation><xs:documentation>Name of the topic, by default the one of the input. Variables as for TopicRename.</xs:documentation></xs:annotation>
+          </xs:attribute>
+        </xs:complexType>
+      </xs:element>
+    </xs:choice>
+    <xs:attribute name="name" type="xs:string" use="required"/>
   </xs:complexType>
 
   <xs:complexType name="topicRename">

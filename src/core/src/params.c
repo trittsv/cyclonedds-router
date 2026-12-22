@@ -10,6 +10,7 @@
 
 #include <inttypes.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "dds/ddsrt/environ.h"
@@ -220,6 +221,37 @@ dds_return_t dds_router_params_check (const dds_router_params_t *params, const c
     }
   }
   return DDS_RETCODE_OK;
+}
+
+dds_return_t dds_router_params_duration (const dds_router_params_t *params, const char *name, dds_duration_t *value)
+{
+  /* same units as in the configuration of Cyclone */
+  static const struct { const char *name; double factor; } units[] = {
+    { "ns", 1 }, { "us", 1e3 }, { "ms", 1e6 }, { "s", 1e9 }, { "min", 60e9 }, { "hr", 3600e9 }, { "day", 86400e9 }
+  };
+  const char *str = dds_router_params_attr (params, name);
+  if (str == NULL)
+    return DDS_RETCODE_OK;
+  if (strcmp (str, "inf") == 0)
+  {
+    *value = DDS_INFINITY;
+    return DDS_RETCODE_OK;
+  }
+  if (*str >= '0' && *str <= '9')
+  {
+    char *end;
+    const double x = strtod (str, &end);
+    end += strspn (end, " ");
+    for (size_t i = 0; i < sizeof (units) / sizeof (units[0]); i++)
+    {
+      if (strcmp (units[i].name, end) == 0 && x * units[i].factor < 9e18)
+      {
+        *value = (dds_duration_t) (x * units[i].factor);
+        return DDS_RETCODE_OK;
+      }
+    }
+  }
+  return dds_router_params_error (params, "invalid duration, use a number and a unit, e.g. \"100ms\", or \"inf\"");
 }
 
 dds_return_t dds_router_params_error (const dds_router_params_t *params, const char *message)

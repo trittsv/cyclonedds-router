@@ -161,13 +161,38 @@ CU_Test (router_config, patterns)
   }
 }
 
+#define PROCESSOR(xml) CONFIG (DOMAINS "<Processors>" xml "</Processors>")
+
+CU_Test (router_config, processors)
+{
+  const char *source = PROCESSOR ("<X name=\"p\"><Other/><Input name=\"i\" domains=\"c,a\" topic=\"t*\" queue=\"5\" overflow=\"drop-newest\"/>"
+    "<Input domains=\"b\" topic=\"u\"/><Output domain=\"b\"/><Output name=\"o\" domain=\"a\" topic=\"v\"><Y/></Output></X><Z name=\"q\"/>");
+  struct dds__router_config config;
+  const dds_return_t rc = dds__router_config_init (&config, 1, &source);
+  CU_ASSERT_EQ_FATAL (rc, DDS_RETCODE_OK);
+  CU_ASSERT_FATAL (config.n_routes == 0 && config.n_processors == 2);
+  const struct dds__router_config_processor *p = &config.processors[0];
+  CU_ASSERT_STREQ_FATAL (p->name, "p");
+  CU_ASSERT_FATAL (p->n_inputs == 2 && p->n_outputs == 2);
+  CU_ASSERT_STREQ_FATAL (p->inputs[0].name, "i");
+  CU_ASSERT_STREQ_FATAL (p->inputs[0].topic, "t*");
+  CU_ASSERT_FATAL (p->inputs[0].domains.n == 2 && p->inputs[0].domains.idx[0] == 2 && p->inputs[0].domains.idx[1] == 0);
+  CU_ASSERT_FATAL (p->inputs[0].queue == 5 && p->inputs[0].overflow == DDS__ROUTER_OVERFLOW_DROP_NEWEST);
+  CU_ASSERT_STREQ_FATAL (p->inputs[1].name, "");
+  CU_ASSERT_FATAL (p->outputs[0].domain == 1 && p->outputs[0].topic == NULL);
+  CU_ASSERT_FATAL (p->outputs[1].domain == 0 && p->outputs[1].elem->n_children == 1);
+  CU_ASSERT_STREQ_FATAL (p->outputs[1].topic, "v");
+  CU_ASSERT_FATAL (config.processors[1].n_inputs == 0 && config.processors[1].n_outputs == 0);
+  dds__router_config_fini (&config);
+}
+
 CU_Test (router_config, errors)
 {
   static const struct { const char *source, *error; } tests[] = {
     { "nonexistent.xml", "nonexistent.xml: can't open" },
     { "file://nonexistent.xml", "nonexistent.xml: can't open" },
     { "<Other/>", "root element is \"Other\" instead of \"CycloneDDSRouter\"" },
-    { "<CycloneDDSRouter/>", "no domains, routes or plugins" },
+    { "<CycloneDDSRouter/>", "no domains, routes, processors or plugins" },
     { "<CycloneDDSRouter>\n<Domains>\n</Routes></CycloneDDSRouter>", "command line:3: " },
     { ROUTES ("<Route name=\"r\" from=\"a\" to=\"b\"/>") "<X/>", "unexpected content after the root element" },
     { CONFIG (DOMAINS), "no routes" },
@@ -193,6 +218,16 @@ CU_Test (router_config, errors)
     { ROUTES ("<Mesh name=\"m\" domains=\"a\"/>"), "mesh \"m\" has only one domain" },
     { ROUTES ("<Route name=\"r\" from=\"a\" to=\"b\"><Include/></Route>"), "\"Include\" requires attribute \"topic\"" },
     { ROUTES ("<Route name=\"r\" from=\"a\" to=\"b\"><Exclude topic=\"\"/></Route>"), "invalid value \"\" for attribute \"topic\"" },
+    { PROCESSOR ("<X/>"), "X: requires an attribute \"name\"" },
+    { PROCESSOR ("<X name=\"p\"/><Y name=\"p\"/>"), "there already is a processor with name \"p\"" },
+    { PROCESSOR ("<X name=\"p\"><Input domains=\"a\"/></X>"), "Input: requires attributes" },
+    { PROCESSOR ("<X name=\"p\"><Input domains=\"a,d\" topic=\"t\"/></X>"), "processor \"p\": unknown domain \"d\"" },
+    { PROCESSOR ("<X name=\"p\"><Input domains=\"a\" topic=\"t\" queue=\"0\"/></X>"), "Input: invalid value" },
+    { PROCESSOR ("<X name=\"p\"><Input domains=\"a\" topic=\"t\" foo=\"0\"/></X>"), "unknown attribute \"foo\" of \"Input\"" },
+    { PROCESSOR ("<X name=\"p\"><Output topic=\"t\"/></X>"), "Output: requires an attribute \"domain\"" },
+    { PROCESSOR ("<X name=\"p\"><Output domain=\"d\"/></X>"), "processor \"p\": unknown domain \"d\"" },
+    { PROCESSOR ("<X name=\"p\"><Output domain=\"a\" foo=\"0\"/></X>"), "unknown attribute \"foo\" of \"Output\"" },
+    { PROCESSOR ("<X name=\"p\"><Output name=\"o\" domain=\"a\"/><Output name=\"o\" domain=\"b\"/></X>"), "there already is an output with this name" },
     { CONFIG ("<Domains><Domain name=\"a\"/></Domains>"), "\"Domain\" requires attributes" },
     { CONFIG ("<Domains><Domain id=\"1\"/></Domains>"), "\"Domain\" requires attributes" },
     { CONFIG ("<Domains><Domain name=\"a\" id=\"-1\"/></Domains>"), "invalid value \"-1\" for attribute \"id\"" },

@@ -11,24 +11,16 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "dds/ddsi/ddsi_protocol.h"
 #include "dds/ddsrt/heap.h"
 #include "dds/ddsrt/string.h"
 
 #include "dds__router_pipeline.h"
-#include "dds__router_sertype.h"
-
-/* Types for descriptors that are part of a plugin, created when these are first used */
-struct types {
-  uint32_t n;
-  struct dds__router_type **types;
-};
 
 struct dds__router_pipeline {
   struct dds__router_domain_info source;
   struct dds__router_domain_info target;
   bool needs_type;
-  struct types *types;
+  struct dds__router_types *types; /* changes even if the pipeline is const */
   uint32_t n;
   struct instance {
     const struct dds_router_transform_ops *ops;
@@ -70,9 +62,7 @@ void dds__router_pipeline_free (struct dds__router_pipeline *pipeline)
   for (uint32_t i = 0; i < pipeline->n; i++)
     if (pipeline->instances[i].ops->destroy)
       pipeline->instances[i].ops->destroy (pipeline->instances[i].state);
-  for (uint32_t i = 0; i < pipeline->types->n; i++)
-    dds__router_type_free (pipeline->types->types[i]);
-  ddsrt_free (pipeline->types->types);
+  dds__router_types_fini (pipeline->types);
   ddsrt_free (pipeline->types);
   ddsrt_free (pipeline);
 }
@@ -82,11 +72,9 @@ bool dds__router_pipeline_needs_type (const struct dds__router_pipeline *pipelin
   return pipeline != NULL && pipeline->needs_type;
 }
 
-static void free_data (struct dds_router_sample *sample)
+void dds__router_pipeline_set_source (struct dds__router_pipeline *pipeline, const struct dds__router_domain_info *source)
 {
-  if (sample->data)
-    dds__router_type_free_sample (sample->data_type, sample->data);
-  sample->data = NULL;
+  pipeline->source = *source;
 }
 
 dds_router_verdict_t dds__router_pipeline_endpoint (const struct dds__router_pipeline *pipeline, struct dds_router_endpoint *endpoint)
@@ -104,7 +92,7 @@ dds_router_verdict_t dds__router_pipeline_endpoint (const struct dds__router_pip
 dds_router_verdict_t dds__router_pipeline_sample (const struct dds__router_pipeline *pipeline, struct dds_router_sample *sample)
 {
   dds_router_verdict_t verdict = DDS_ROUTER_PASS;
-  sample->pipeline = pipeline;
+  sample->types = pipeline->types;
   sample->data = NULL;
   for (uint32_t i = 0; i < pipeline->n && verdict == DDS_ROUTER_PASS; i++)
   {
@@ -112,11 +100,11 @@ dds_router_verdict_t dds__router_pipeline_sample (const struct dds__router_pipel
     if (inst->ops->on_sample)
       verdict = inst->ops->on_sample (inst->state, sample);
   }
-  free_data (sample);
+  dds__router_sample_free_data (sample);
   return verdict;
 }
 
-/*** public interface: endpoints ***/
+/*** public interface ***/
 
 const char *dds_router_endpoint_source_topic (const dds_router_endpoint_t *endpoint)
 {
@@ -156,135 +144,4 @@ dds_qos_t *dds_router_endpoint_qos (dds_router_endpoint_t *endpoint)
 char *dds_router_endpoint_expand (const dds_router_endpoint_t *endpoint, const char *str)
 {
   return dds__router_expand_route (str, &endpoint->pipeline->source, &endpoint->pipeline->target);
-}
-
-/*** public interface: samples ***/
-
-uint32_t dds_router_sample_status (const dds_router_sample_t *sample)
-{
-  const struct ddsi_serdata *sd = sample->serdata;
-  return (sd->kind == SDK_DATA ? DDS_ROUTER_STATUS_DATA : 0) |
-    ((sd->statusinfo & DDSI_STATUSINFO_DISPOSE) ? DDS_ROUTER_STATUS_DISPOSE : 0) |
-    ((sd->statusinfo & DDSI_STATUSINFO_UNREGISTER) ? DDS_ROUTER_STATUS_UNREGISTER : 0);
-}
-
-dds_time_t dds_router_sample_source_timestamp (const dds_router_sample_t *sample)
-{
-  return sample->serdata->timestamp.v;
-}
-
-const char *dds_router_sample_source_topic (const dds_router_sample_t *sample)
-{
-  return sample->source_topic;
-}
-
-const char *dds_router_sample_type_name (const dds_router_sample_t *sample)
-{
-  return sample->type_name;
-}
-
-dds_return_t dds_router_sample_get_cdr (const dds_router_sample_t *sample, const void **data, size_t *size)
-{
-  if (!dds__router_serdata_has_payload (sample->serdata))
-    return DDS_RETCODE_NO_DATA;
-  *data = dds__router_serdata_payload (sample->serdata, size);
-  return DDS_RETCODE_OK;
-}
-
-static void set_serdata (struct dds_router_sample *sample, struct ddsi_serdata *sd)
-{
-  free_data (sample);
-  ddsi_serdata_unref (sample->serdata);
-  sample->serdata = sd;
-}
-
-dds_return_t dds_router_sample_set_cdr (dds_router_sample_t *sample, const void *data, size_t size)
-{
-  if (data == NULL)
-    return DDS_RETCODE_BAD_PARAMETER;
-  struct ddsi_serdata *sd = dds__router_serdata_with_payload (sample->serdata, data, size);
-  if (sd == NULL)
-    return DDS_RETCODE_BAD_PARAMETER;
-  set_serdata (sample, sd);
-  return DDS_RETCODE_OK;
-}
-
-const dds_topic_descriptor_t *dds_router_sample_type (const dds_router_sample_t *sample)
-{
-  return sample->type ? sample->type->desc : NULL;
-}
-
-static dds_return_t get_type (const struct dds_router_sample *sample, const dds_topic_descriptor_t *desc, const struct dds__router_type **type)
-{
-  if (desc == NULL)
-    return DDS_RETCODE_BAD_PARAMETER;
-  if (sample->type && sample->type->desc == desc)
-  {
-    *type = sample->type;
-    return DDS_RETCODE_OK;
-  }
-  struct types *types = sample->pipeline->types;
-  uint32_t i = 0;
-  while (i < types->n && types->types[i]->desc != desc)
-    i++;
-  if (i == types->n)
-  {
-    struct dds__router_type *new_type = dds__router_type_new (desc);
-    if (new_type == NULL)
-      return DDS_RETCODE_BAD_PARAMETER;
-    types->types = ddsrt_realloc (types->types, (types->n + 1) * sizeof (*types->types));
-    types->types[types->n++] = new_type;
-  }
-  *type = types->types[i];
-  return dds__router_type_matches (*type, sample->type_name, sample->type_info) ? DDS_RETCODE_OK : DDS_RETCODE_PRECONDITION_NOT_MET;
-}
-
-dds_return_t dds_router_sample_get (dds_router_sample_t *sample, const dds_topic_descriptor_t *desc, const void **data)
-{
-  const struct dds__router_type *type;
-  dds_return_t rc = get_type (sample, desc, &type);
-  if (rc != DDS_RETCODE_OK)
-    return rc;
-  if (!dds__router_serdata_has_payload (sample->serdata))
-    return DDS_RETCODE_NO_DATA;
-  if (sample->data == NULL || sample->data_type != type)
-  {
-    size_t size;
-    void *new_data;
-    const void *cdr = dds__router_serdata_payload (sample->serdata, &size);
-    if ((rc = dds__router_type_read (type, sample->serdata->kind, cdr, (uint32_t) size, &new_data)) != DDS_RETCODE_OK)
-      return rc;
-    free_data (sample);
-    sample->data = new_data;
-    sample->data_type = type;
-  }
-  *data = sample->data;
-  return DDS_RETCODE_OK;
-}
-
-dds_return_t dds_router_sample_set (dds_router_sample_t *sample, const dds_topic_descriptor_t *desc, const void *data)
-{
-  const struct dds__router_type *type;
-  dds_return_t rc;
-  if (data == NULL)
-    return DDS_RETCODE_BAD_PARAMETER;
-  if ((rc = get_type (sample, desc, &type)) != DDS_RETCODE_OK)
-    return rc;
-  if (sample->serdata->kind != SDK_DATA)
-    return DDS_RETCODE_NO_DATA;
-  size_t size;
-  unsigned char *cdr;
-  if ((rc = dds__router_type_write (type, dds__router_serdata_payload (sample->serdata, &size), data, &cdr, &size)) != DDS_RETCODE_OK)
-    return rc;
-  struct ddsi_serdata *sd = dds__router_serdata_with_payload (sample->serdata, cdr, size);
-  ddsrt_free (cdr);
-  if (sd == NULL)
-    return DDS_RETCODE_BAD_PARAMETER;
-  if (desc->m_nkeys > 0 && !dds__router_serdata_equal_key (&type->cdr, sample->serdata, sd))
-  {
-    ddsi_serdata_unref (sd);
-    return DDS_RETCODE_PRECONDITION_NOT_MET;
-  }
-  set_serdata (sample, sd);
-  return DDS_RETCODE_OK;
 }

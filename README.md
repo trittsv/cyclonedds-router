@@ -63,9 +63,23 @@ All elements are described in [etc/cyclonedds-router.xsd](etc/cyclonedds-router.
 ## Plugins
 
 Plugins are shared libraries with a C interface, [dds/router/plugin.h](src/core/include/dds/router/plugin.h),
-that the router loads at run time, so there is no need to build the router itself. They can drop or
-change samples and change the topic and QoS of writers.
-[examples/plugin_c](examples/plugin_c) is a complete example:
+that the router loads at run time, so there is no need to build the router itself. Their components
+can be:
+
+* transforms, used in a route: these can drop or change samples and change the topic and QoS of writers
+* processors, for combining data, creating new data or changing when it is sent. They have any number of
+  inputs and outputs in any of the domains, and a timer.
+
+These plugins come with the router:
+
+* `std_transforms`: `TopicRename`, `Partition`, `Qos`
+* `std_processors`: `Latest`, which reduces the rate without losing the last value of an instance
+
+Merging topics and splitting them by partition is possible with routes, see
+[merge-split.xml](examples/config/merge-split.xml).
+
+[examples/plugin_c](examples/plugin_c) is a complete example of a transform and
+[examples/aggregate_c](examples/aggregate_c) of a processor, which summarizes data of several robots:
 
 ```bash
 cmake -S examples/plugin_c -B plugin-build -DCMAKE_PREFIX_PATH=<install-location>

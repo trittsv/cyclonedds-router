@@ -9,6 +9,10 @@
 #
 # SPDX-License-Identifier: EPL-2.0 OR BSD-3-Clause
 #
+cyclonedds_router_add_plugin(std_processors SOURCES
+  std_processors/latest.c
+  std_processors/std_processors.c
+  std_processors/std_processors.h)
 cyclonedds_router_add_plugin(std_transforms SOURCES
   std_transforms/partition.c
   std_transforms/pattern.c
@@ -17,6 +21,6 @@ cyclonedds_router_add_plugin(std_transforms SOURCES
   std_transforms/std_transforms.h
   std_transforms/topic_rename.c)
 install(
-  TARGETS router_std_transforms
+  TARGETS router_std_processors router_std_transforms
   RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}" COMPONENT lib
   LIBRARY DESTINATION "${CMAKE_INSTALL_LIBDIR}" COMPONENT lib)

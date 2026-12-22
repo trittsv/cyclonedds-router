@@ -59,36 +59,14 @@ static bool get_int (const dds_router_params_t *elem, const char *attr, int32_t 
   return true;
 }
 
-/* A number followed by a unit as in the configuration of Cyclone, or "inf" */
 static bool get_duration (const dds_router_params_t *elem, const char *attr, dds_duration_t *value, dds_return_t *rc)
 {
-  static const struct { const char *name; double factor; } units[] = {
-    { "ns", 1 }, { "us", 1e3 }, { "ms", 1e6 }, { "s", 1e9 }, { "min", 60e9 }, { "hr", 3600e9 }, { "day", 86400e9 }
-  };
-  const char *str = dds_router_params_attr (elem, attr);
-  if (str == NULL)
+  if (dds_router_params_attr (elem, attr) == NULL)
     return false;
-  if (strcmp (str, "inf") == 0)
-  {
-    *value = DDS_INFINITY;
-    return true;
-  }
-  if (*str >= '0' && *str <= '9')
-  {
-    char *end;
-    const double x = strtod (str, &end);
-    end += strspn (end, " ");
-    for (size_t i = 0; i < sizeof (units) / sizeof (units[0]); i++)
-    {
-      if (strcmp (units[i].name, end) == 0 && x * units[i].factor < 9e18)
-      {
-        *value = (dds_duration_t) (x * units[i].factor);
-        return true;
-      }
-    }
-  }
-  *rc = dds_router_params_error (elem, "invalid duration, use a number and a unit, e.g. \"100ms\", or \"inf\"");
-  return false;
+  const dds_return_t ret = dds_router_params_duration (elem, attr, value);
+  if (ret != DDS_RETCODE_OK)
+    *rc = ret;
+  return ret == DDS_RETCODE_OK;
 }
 
 /*** policies: change the QoS, return an error if the element is invalid ***/

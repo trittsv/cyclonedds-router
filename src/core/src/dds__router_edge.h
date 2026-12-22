@@ -37,11 +37,14 @@ struct dds__router_edge;
 struct dds__router_edge_config {
   const char *name;    /* for messages, must remain valid */
   dds_entity_t source; /* participant */
-  dds_entity_t target; /* participant */
+  dds_entity_t target; /* participant, unused if there is a sink */
+  struct dds__router_domain_info source_domain; /* the name must remain valid */
   /* Returns whether to forward a topic, called by the thread of the edge */
   bool (*accept_topic) (void *arg, const char *topic_name);
   void *accept_topic_arg;
   const struct dds__router_pipeline *pipeline; /* transforms, NULL if none. Must not be used by another edge. */
+  const struct dds__router_sink *sink; /* gets the data instead of the target, NULL if none. Must remain valid. */
+  bool needs_type; /* whether the sink needs to know the type */
   const struct dds_router_registry *registry;  /* for types from plugins, NULL if none */
   dds_duration_t type_timeout; /* after which data is forwarded without knowing the type, unless a transform needs it */
   bool no_keyhash;      /* see dds__router_bridge_config */

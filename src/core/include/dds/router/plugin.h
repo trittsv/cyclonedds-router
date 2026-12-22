@@ -19,11 +19,19 @@
  *
  * in its configuration. By default the library is named "router_fleet" (with the usual prefix and
  * suffix of the platform) and has an entry point "fleet_create_router_plugin". That registers the
- * components, which can then be used as elements in a route.
+ * components, which can then be used as elements in a route or in "Processors".
  *
  * A transform processes the data on its way from the source to the target domain. There is an
  * instance of it for each pair of source and target domain of the route. All functions of an
  * instance are called by a single thread, but different instances can be used at the same time.
+ *
+ * A processor has any number of inputs and outputs, in any of the domains, and can also do something
+ * periodically. It is for what isn't possible with routes: combining data, creating new data, or
+ * changing when it is sent. There is a single instance of it. Its functions are never called at the same
+ * time, but not always by the same thread.
+ *
+ * The functions of the router for processors, outputs, endpoints and samples must only be called from
+ * within the functions of the component.
  *
  * The interface may still change, DDS_ROUTER_ABI_VERSION is 0 until it is stable.
  */
@@ -49,8 +57,17 @@ typedef struct dds_router_registry dds_router_registry_t;
 /** A writer in the target domain that is about to be created. It represents a writer in the source domain. */
 typedef struct dds_router_endpoint dds_router_endpoint_t;
 
-/** A sample on its way from the source to the target domain */
+/** A sample received from a source domain */
 typedef struct dds_router_sample dds_router_sample_t;
+
+/** An instance of a processor */
+typedef struct dds_router_processor dds_router_processor_t;
+
+/** An "Input" element of a processor */
+typedef struct dds_router_input dds_router_input_t;
+
+/** An "Output" element of a processor */
+typedef struct dds_router_output dds_router_output_t;
 
 typedef enum dds_router_verdict {
   DDS_ROUTER_PASS, /**< continue with the next component */
@@ -60,8 +77,8 @@ typedef enum dds_router_verdict {
 /** The transform changes something. That is not allowed in a mesh, where data goes both ways. */
 #define DDS_ROUTER_MODIFIES (1u << 0)
 
-/** The transform needs dds_router_endpoint_type and dds_router_sample_type to be available. Topics
-    are not forwarded until their type is known. This isn't needed for accessing the data using a
+/** The component needs dds_router_endpoint_type and dds_router_sample_type to be available. Topics
+    are not received until their type is known. This isn't needed for accessing the data using a
     descriptor that is part of the plugin. */
 #define DDS_ROUTER_NEEDS_TYPE (1u << 1)
 
@@ -83,6 +100,29 @@ typedef struct dds_router_transform_ops {
   /** Called for each sample, may be NULL */
   dds_router_verdict_t (*on_sample) (void *state, dds_router_sample_t *sample);
 } dds_router_transform_ops_t;
+
+typedef struct dds_router_processor_ops {
+  /** Either 0 or DDS_ROUTER_NEEDS_TYPE */
+  uint32_t flags;
+
+  /** Creates the instance. The parameters remain valid until it is destroyed. They have an attribute
+      "name" and elements "Input" and "Output", which the router checks. For validating the
+      configuration an instance is also created that is never used. NULL if there is no state. */
+  dds_return_t (*create) (const dds_router_params_t *params, dds_router_processor_t *processor, void **state);
+
+  /** Destroys the instance, may be NULL */
+  void (*destroy) (void *state);
+
+  /** Called for each sample, may be NULL */
+  void (*on_sample) (void *state, const dds_router_input_t *input, dds_router_sample_t *sample);
+
+  /** Called if a source writer is deleted or loses its liveliness, after all of its samples. This is the
+      last opportunity for forwarding any of them. Also called when stopping the router. May be NULL. */
+  void (*on_source_lost) (void *state, const dds_router_input_t *input, dds_instance_handle_t writer);
+
+  /** Called periodically if dds_router_processor_set_timer was called, may be NULL */
+  void (*on_timer) (void *state);
+} dds_router_processor_ops_t;
 
 /**
  * @brief Entry point of a plugin
@@ -124,6 +164,9 @@ typedef dds_return_t (*dds_router_create_plugin_fn_t) (dds_router_registry_t *re
  */
 DDS_ROUTER_EXPORT dds_return_t dds_router_register_transform (dds_router_registry_t *registry, const char *name, const dds_router_transform_ops_t *ops, size_t ops_size);
 
+/** @brief Registers a processor, same as dds_router_register_transform */
+DDS_ROUTER_EXPORT dds_return_t dds_router_register_processor (dds_router_registry_t *registry, const char *name, const dds_router_processor_ops_t *ops, size_t ops_size);
+
 /**
  * @brief Registers a type
  *
@@ -156,6 +199,20 @@ DDS_ROUTER_EXPORT const char *dds_router_params_text (const dds_router_params_t 
 
 /** @brief Returns a child element, or NULL if there are no more */
 DDS_ROUTER_EXPORT const dds_router_params_t *dds_router_params_child (const dds_router_params_t *params, uint32_t index);
+
+/**
+ * @brief Gets an attribute that is a duration
+ *
+ * It must be a number followed by a unit (ns, us, ms, s, min, hr, day) or "inf". If not an error is
+ * logged.
+ *
+ * @param[in]     params  the element
+ * @param[in]     name    name of the attribute
+ * @param[in,out] value   the duration, remains unchanged if there is no such attribute
+ *
+ * @returns DDS_RETCODE_OK or DDS_RETCODE_BAD_PARAMETER
+ */
+DDS_ROUTER_EXPORT dds_return_t dds_router_params_duration (const dds_router_params_t *params, const char *name, dds_duration_t *value);
 
 /**
  * @brief Checks that there are only known attributes and elements, and logs an error if not
@@ -220,6 +277,31 @@ DDS_ROUTER_EXPORT dds_time_t dds_router_sample_source_timestamp (const dds_route
 
 /** @brief Returns the name of the topic in the source domain */
 DDS_ROUTER_EXPORT const char *dds_router_sample_source_topic (const dds_router_sample_t *sample);
+
+/** @brief Returns the name of the source domain in the configuration */
+DDS_ROUTER_EXPORT const char *dds_router_sample_source_domain (const dds_router_sample_t *sample);
+
+/** @brief Returns the handle of the source writer, unique in the router */
+DDS_ROUTER_EXPORT dds_instance_handle_t dds_router_sample_source_writer (const dds_router_sample_t *sample);
+
+/** Identifies an instance within a topic. If the topic has no key it is always 0. */
+typedef struct dds_router_instance {
+  unsigned char value[16];
+} dds_router_instance_t;
+
+/** @brief Gets the instance, returns DDS_RETCODE_NO_DATA if it is unknown (neither a key hash nor type information) */
+DDS_ROUTER_EXPORT dds_return_t dds_router_sample_instance (const dds_router_sample_t *sample, dds_router_instance_t *instance);
+
+/**
+ * @brief Copies a sample for using it later on
+ *
+ * The serialized data is shared, not copied. All copies must be freed with dds_router_sample_free, at
+ * the latest when the instance of the component is destroyed.
+ */
+DDS_ROUTER_EXPORT dds_router_sample_t *dds_router_sample_copy (const dds_router_sample_t *sample);
+
+/** @brief Frees a copy of a sample, may be NULL */
+DDS_ROUTER_EXPORT void dds_router_sample_free (dds_router_sample_t *sample);
 
 /** @brief Returns the name of the type */
 DDS_ROUTER_EXPORT const char *dds_router_sample_type_name (const dds_router_sample_t *sample);
@@ -287,6 +369,54 @@ DDS_ROUTER_EXPORT dds_return_t dds_router_sample_get_cdr (const dds_router_sampl
  * @returns DDS_RETCODE_OK, or DDS_RETCODE_BAD_PARAMETER if the size is invalid
  */
 DDS_ROUTER_EXPORT dds_return_t dds_router_sample_set_cdr (dds_router_sample_t *sample, const void *data, size_t size);
+
+/** @}
+ *  @name Processors
+ *  @{ */
+
+/** @brief Returns the name of an input, "" if it has none. Several inputs can have the same name. */
+DDS_ROUTER_EXPORT const char *dds_router_input_name (const dds_router_input_t *input);
+
+/** @brief Returns an output, or NULL if there are no more */
+DDS_ROUTER_EXPORT dds_router_output_t *dds_router_processor_output (dds_router_processor_t *processor, uint32_t index);
+
+/** @brief Returns the output with this name, or NULL if there is none */
+DDS_ROUTER_EXPORT dds_router_output_t *dds_router_processor_find_output (dds_router_processor_t *processor, const char *name);
+
+/** @brief Sets how often on_timer is called, DDS_INFINITY for never. The first time is after one period. */
+DDS_ROUTER_EXPORT dds_return_t dds_router_processor_set_timer (dds_router_processor_t *processor, dds_duration_t period);
+
+/**
+ * @brief Forwards a sample, or a copy of one
+ *
+ * This is the same as what a route does: each source writer is represented by a writer of its own that
+ * exists for as long as the source writer does. It has the same QoS, except for what the "Output"
+ * element specifies.
+ *
+ * @returns DDS_RETCODE_OK, DDS_RETCODE_ALREADY_DELETED if the source writer is lost,
+ *          DDS_RETCODE_NO_DATA if only a hash of the key is known, or another error
+ */
+DDS_ROUTER_EXPORT dds_return_t dds_router_output_forward (dds_router_output_t *output, const dds_router_sample_t *sample);
+
+/**
+ * @brief Creates a writer for data of the processor itself, only allowed in the function "create"
+ *
+ * The "Output" element must specify the name of the topic.
+ *
+ * @param[in] output  the output
+ * @param[in] desc    descriptor generated by idlc, must remain valid while the plugin is loaded
+ * @param[in] qos     QoS of the writer, which the "Output" element can change. NULL for the defaults.
+ */
+DDS_ROUTER_EXPORT dds_return_t dds_router_output_set_type (dds_router_output_t *output, const dds_topic_descriptor_t *desc, const dds_qos_t *qos);
+
+/**
+ * @brief Writes data of the type specified with dds_router_output_set_type
+ *
+ * @param[in] output  the output
+ * @param[in] data    the data, only the key is needed if DDS_ROUTER_STATUS_DATA isn't set
+ * @param[in] status  what to do, a combination of the DDS_ROUTER_STATUS values
+ */
+DDS_ROUTER_EXPORT dds_return_t dds_router_output_write (dds_router_output_t *output, const void *data, uint32_t status);
 
 /** @} */
 

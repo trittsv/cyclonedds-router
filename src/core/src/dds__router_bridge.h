@@ -44,18 +44,31 @@ struct dds__router_writer_group {
   bool reliable;
   bool transient_local; /* or higher */
   bool exclusive;       /* ownership */
-  /* Whether the type is needed: because of a transform, or for identifying the instances if there is no
-     key hash. The latter only matters for transient-local writers, see mirror_create_writer. */
+  /* Whether the type is needed: because of a transform or sink, or for identifying the instances if there is no
+     key hash. The latter only matters for transient-local writers, see dds__router_writer_create. */
   bool typed;
   ddsi_typeinfo_t *type_info; /* NULL if not typed, or if the writer doesn't provide it */
 };
 
+/* Receives the data instead of it being written to the target domain. Both functions are called by the
+   thread that calls the functions of the bridge. */
+struct dds__router_sink {
+  void *arg;
+  void (*sample) (void *arg, struct dds_router_sample *sample);
+  /* The source writer is gone or lost its liveliness. In the latter case there may be more data later
+     on, but it then is a new source. Only called if there could have been samples. */
+  void (*source_lost) (void *arg, struct dds__router_source *source);
+};
+
 struct dds__router_bridge_config {
   dds_entity_t source;       /* participant */
-  dds_entity_t target;       /* participant */
+  dds_entity_t target;       /* participant, unused if there is a sink */
+  struct dds__router_domain_info source_domain; /* the name must remain valid */
   dds_entity_t publications; /* reader for DCPSPublication in the source domain */
   const struct dds__router_writer_group *group;
   const struct dds__router_pipeline *pipeline; /* NULL if there are no transforms */
+  const struct dds__router_sink *sink; /* NULL for writing the data to the target */
+  bool needs_type;           /* whether the pipeline or sink needs to know the type */
   struct dds__router_type *type; /* NULL if unknown. On success the bridge becomes the owner. */
   bool no_keyhash;           /* don't ask for the key hash, for testing what happens if a source doesn't provide it */
   uint32_t max_samples;      /* size of the reader cache */
@@ -64,8 +77,8 @@ struct dds__router_bridge_config {
 
 struct dds__router_bridge_stats {
   struct dds__router_reader_cache_stats input;
-  uint32_t mirrors;      /* current number of mirrors */
-  uint64_t forwarded;    /* number of samples written */
+  uint32_t mirrors;      /* current number of mirrors, or of sources if there is a sink */
+  uint64_t forwarded;    /* number of samples written, or passed on to the sink */
   /* Samples not forwarded: */
   uint64_t ignored;      /* writer belongs to another bridge */
   uint64_t filtered;     /* by a transform */
@@ -75,7 +88,7 @@ struct dds__router_bridge_stats {
   uint64_t write_failed; /* writing failed, e.g. a timeout */
 };
 
-/** @brief Gets the group for a writer, needs_type is whether a transform needs the type. Free it with dds__router_writer_group_fini */
+/** @brief Gets the group for a writer, needs_type is whether a transform or sink needs the type. Free it with dds__router_writer_group_fini */
 void dds__router_writer_group_init (struct dds__router_writer_group *group, const dds_builtintopic_endpoint_t *writer, bool needs_type);
 
 /** @brief Frees the contents of the group */

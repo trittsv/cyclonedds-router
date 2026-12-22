@@ -48,6 +48,14 @@ bool test_wait_until (test_condition_t condition, void *arg, dds_duration_t time
 /** @brief Waits until a writer or reader has exactly n matching endpoints, fails the test if it doesn't happen */
 void test_wait_matched (dds_entity_t endpoint, uint32_t n);
 
+/**
+ * @brief Waits until the reader has matched a total number of writers, of which some remain
+ *
+ * In contrast with the list of matched publications the status is updated after the reader's
+ * history cache has been informed.
+ */
+void test_wait_writer_lost (dds_entity_t rd, uint32_t total, uint32_t current);
+
 /* The test types all have a value and optionally a key. Tests use small numbers for the keys, how
    that maps to the key fields depends on the type. For a keyless type the key is ignored on
    writing and 0 on reading. */

@@ -59,12 +59,40 @@ struct dds__router_config_route {
   struct dds__router_components components; /* in the order of processing */
 };
 
+/* The strings of these are owned by the element */
+struct dds__router_config_input {
+  const char *name;  /* "" if there is none */
+  const char *topic; /* pattern */
+  struct dds__router_indices domains;
+  uint32_t queue;
+  enum dds__router_overflow overflow;
+};
+
+struct dds__router_config_output {
+  const char *name;  /* "" if there is none */
+  const char *topic; /* NULL if it is the same as that of the input */
+  uint32_t domain;   /* index */
+  const struct dds_router_params *elem; /* contains the transforms */
+};
+
+struct dds__router_config_processor {
+  const char *name;
+  const struct dds_router_params *elem;
+  uint32_t n_inputs;
+  struct dds__router_config_input *inputs;
+  uint32_t n_outputs;
+  struct dds__router_config_output *outputs;
+};
+
 struct dds__router_config {
   struct dds__router_components plugins;
+  struct dds__router_components processor_elems;
   uint32_t n_domains;
   struct dds__router_config_domain *domains;
   uint32_t n_routes;
   struct dds__router_config_route *routes;
+  uint32_t n_processors;
+  struct dds__router_config_processor *processors; /* same indices as processor_elems */
 };
 
 /**
@@ -86,6 +114,9 @@ void dds__router_config_fini (struct dds__router_config *config);
 
 /** @brief Returns whether a route is for the topic */
 bool dds__router_config_route_accepts (const struct dds__router_config_route *route, const char *topic_name);
+
+/** @brief Returns whether the name matches a pattern: '*' is any sequence of characters, '?' any single one */
+bool dds__router_match_pattern (const char *pattern, const char *str);
 
 #if defined (__cplusplus)
 }

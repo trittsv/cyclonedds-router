@@ -20,6 +20,7 @@
 #include "dds__router_config.h"
 #include "dds__router_edge.h"
 #include "dds__router_pipeline.h"
+#include "dds__router_processor.h"
 #include "dds__router_registry.h"
 
 /* Usually it only takes a few milliseconds to get a type */
@@ -39,6 +40,7 @@ struct dds_router {
   dds_entity_t *participants;
   uint32_t n_edges;
   struct edge_node *edges;
+  struct dds_router_processor **processors; /* same indices as config.processors, NULL if it doesn't exist */
 };
 
 const char *dds_router_version (void)
@@ -93,6 +95,7 @@ static dds_return_t create_edge (struct dds_router *r, struct dds__router_config
     .name = en.name,
     .source = r->participants[from],
     .target = r->participants[to],
+    .source_domain = { .name = r->config.domains[from].name, .id = r->config.domains[from].id },
     .accept_topic = accept_topic,
     .accept_topic_arg = route,
     .pipeline = en.pipeline,
@@ -113,6 +116,18 @@ static dds_return_t create_edge (struct dds_router *r, struct dds__router_config
   return DDS_RETCODE_OK;
 }
 
+static dds_return_t create_processor (struct dds_router_processor **processor, const struct dds_router *r, uint32_t idx, bool validate)
+{
+  const struct dds__router_processor_config config = {
+    .registry = r->registry,
+    .config = &r->config,
+    .processor = &r->config.processors[idx],
+    .participants = validate ? NULL : r->participants,
+    .type_timeout = TYPE_TIMEOUT
+  };
+  return dds__router_processor_new (processor, &config);
+}
+
 static dds_return_t create_entities (struct dds_router *r)
 {
   dds_return_t rc;
@@ -127,6 +142,12 @@ static dds_return_t create_entities (struct dds_router *r)
         if (route->from.idx[j] != route->to.idx[k] && (rc = create_edge (r, route, route->from.idx[j], route->to.idx[k])) != DDS_RETCODE_OK)
           return rc;
   }
+  for (uint32_t i = 0; i < r->config.n_processors; i++)
+    if ((rc = create_processor (&r->processors[i], r, i, false)) != DDS_RETCODE_OK)
+      return rc;
+  for (uint32_t i = 0; i < r->config.n_processors; i++)
+    if ((rc = dds__router_processor_start (r->processors[i])) != DDS_RETCODE_OK)
+      return rc;
   for (uint32_t i = 0; i < r->n_edges; i++)
     if ((rc = dds__router_edge_start (r->edges[i].edge)) != DDS_RETCODE_OK)
       return rc;
@@ -144,6 +165,11 @@ static void delete_entities (struct dds_router *r)
   ddsrt_free (r->edges);
   r->edges = NULL;
   r->n_edges = 0;
+  for (uint32_t i = 0; i < r->config.n_processors; i++)
+  {
+    dds__router_processor_free (r->processors[i]);
+    r->processors[i] = NULL;
+  }
   for (uint32_t i = 0; i < r->config.n_domains; i++)
   {
     if (r->domains[i] > 0)
@@ -173,6 +199,13 @@ static dds_return_t load_plugins (struct dds_router *r)
         return dds_router_params_error (component, "not allowed in a mesh because it changes the data, use separate routes");
     }
   }
+  for (uint32_t i = 0; i < r->config.n_processors; i++)
+  {
+    struct dds_router_processor *processor;
+    if ((rc = create_processor (&processor, r, i, true)) != DDS_RETCODE_OK)
+      return rc;
+    dds__router_processor_free (processor);
+  }
   return DDS_RETCODE_OK;
 }
 
@@ -191,6 +224,7 @@ dds_return_t dds_router_create (dds_router_t **router, uint32_t n_sources, const
   r->registry = dds__router_registry_new ();
   r->domains = ddsrt_calloc (r->config.n_domains, sizeof (*r->domains));
   r->participants = ddsrt_calloc (r->config.n_domains, sizeof (*r->participants));
+  r->processors = ddsrt_calloc (r->config.n_processors + 1, sizeof (*r->processors));
   if ((rc = load_plugins (r)) != DDS_RETCODE_OK)
   {
     dds_router_delete (r);
@@ -230,5 +264,6 @@ void dds_router_delete (dds_router_t *router)
   dds__router_config_fini (&router->config);
   ddsrt_free (router->domains);
   ddsrt_free (router->participants);
+  ddsrt_free (router->processors);
   ddsrt_free (router);
 }

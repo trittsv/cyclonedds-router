@@ -523,6 +523,12 @@ enum dds__router_identity dds__router_serdata_identity (const struct ddsi_serdat
   return ((const struct opaque_serdata *) serdata)->identity;
 }
 
+const ddsi_keyhash_t *dds__router_serdata_keyhash (const struct ddsi_serdata *serdata)
+{
+  assert (serdata->ops == &opaque_serdata_ops);
+  return &((const struct opaque_serdata *) serdata)->keyhash;
+}
+
 bool dds__router_serdata_has_payload (const struct ddsi_serdata *serdata)
 {
   assert (serdata->ops == &opaque_serdata_ops);

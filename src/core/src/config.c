@@ -67,6 +67,7 @@ enum element {
   ELEM_INCLUDE,
   ELEM_EXCLUDE,
   ELEM_PLUGINS,
+  ELEM_PROCESSORS,
   ELEM_PARAMS /* a plugin or a component, and everything in it */
 };
 
@@ -77,6 +78,7 @@ static const struct { enum element elem, parent; const char *name; } elements[] 
   { ELEM_CYCLONEDDS, ELEM_DOMAIN, "CycloneDDS" },
   { ELEM_PLUGINS, ELEM_ROOT, "Plugins" },
   { ELEM_PARAMS, ELEM_PLUGINS, "Plugin" },
+  { ELEM_PROCESSORS, ELEM_ROOT, "Processors" },
   { ELEM_ROUTES, ELEM_ROOT, "Routes" },
   { ELEM_ROUTE, ELEM_ROUTES, "Route" },
   { ELEM_MESH, ELEM_ROUTES, "Mesh" },
@@ -260,8 +262,8 @@ static int proc_elem_open (void *varg, uintptr_t parentinfo, uintptr_t *eleminfo
   for (size_t i = 0; elem == ELEM_NONE && i < sizeof (elements) / sizeof (elements[0]); i++)
     if (elements[i].parent == parent && strcmp (elements[i].name, name) == 0)
       elem = elements[i].elem;
-  /* anything unknown in a route has to be a component */
-  if (elem == ELEM_NONE && (parent == ELEM_ROUTE || parent == ELEM_MESH || parent == ELEM_PARAMS))
+  /* anything unknown in these has to be a component */
+  if (elem == ELEM_NONE && (parent == ELEM_PROCESSORS || parent == ELEM_ROUTE || parent == ELEM_MESH || parent == ELEM_PARAMS))
     elem = ELEM_PARAMS;
   *eleminfo = (uintptr_t) elem;
   switch (elem)
@@ -288,10 +290,11 @@ static int proc_elem_open (void *varg, uintptr_t parentinfo, uintptr_t *eleminfo
       p->has_topic = false;
       break;
     case ELEM_PARAMS:
-      open_params (p, (parent == ELEM_PLUGINS) ? &p->config->plugins : (parent == ELEM_PARAMS) ? NULL : &current_route (p)->components, name, line);
+      open_params (p, (parent == ELEM_PLUGINS) ? &p->config->plugins : (parent == ELEM_PROCESSORS) ? &p->config->processor_elems : (parent == ELEM_PARAMS) ? NULL : &current_route (p)->components, name, line);
       break;
     case ELEM_ROOT:
     case ELEM_PLUGINS:
+    case ELEM_PROCESSORS:
     case ELEM_DOMAINS:
     case ELEM_ROUTES:
       break;
@@ -307,6 +310,12 @@ static bool parse_uint32 (const char *value, int64_t min, int64_t max, uint32_t 
     return false;
   *x = (uint32_t) tmp;
   return true;
+}
+
+static bool parse_overflow (const char *value, enum dds__router_overflow *overflow)
+{
+  *overflow = (strcmp (value, "drop-newest") == 0) ? DDS__ROUTER_OVERFLOW_DROP_NEWEST : DDS__ROUTER_OVERFLOW_DROP_OLDEST;
+  return *overflow == DDS__ROUTER_OVERFLOW_DROP_NEWEST || strcmp (value, "drop-oldest") == 0;
 }
 
 static int proc_attr (void *varg, uintptr_t eleminfo, const char *name, const char *raw_value, int line)
@@ -353,14 +362,7 @@ static int proc_attr (void *varg, uintptr_t eleminfo, const char *name, const ch
   else if ((elem == ELEM_ROUTE || elem == ELEM_MESH) && strcmp (name, "queue") == 0)
     valid = parse_uint32 (value, 1, INT32_MAX, &current_route (p)->queue);
   else if ((elem == ELEM_ROUTE || elem == ELEM_MESH) && strcmp (name, "overflow") == 0)
-  {
-    if (strcmp (value, "drop-oldest") == 0)
-      current_route (p)->overflow = DDS__ROUTER_OVERFLOW_DROP_OLDEST;
-    else if (strcmp (value, "drop-newest") == 0)
-      current_route (p)->overflow = DDS__ROUTER_OVERFLOW_DROP_NEWEST;
-    else
-      valid = false;
-  }
+    valid = parse_overflow (value, &current_route (p)->overflow);
   else if ((elem == ELEM_INCLUDE || elem == ELEM_EXCLUDE) && strcmp (name, "topic") == 0 && !p->has_topic)
   {
     struct dds__router_config_route *route = current_route (p);
@@ -486,6 +488,11 @@ static void proc_error (void *varg, const char *msg, int line)
 
 /*** interface ***/
 
+static uint32_t count_elements (const struct dds__router_config *config)
+{
+  return config->n_domains + config->n_routes + config->plugins.n + config->processor_elems.n;
+}
+
 static bool parse_source (struct parser *p, const char *source)
 {
   static const struct ddsrt_xmlp_callbacks cb = {
@@ -497,7 +504,7 @@ static bool parse_source (struct parser *p, const char *source)
   };
   struct ddsrt_xmlp_state *st;
   FILE *fp = NULL;
-  const uint32_t n_before = p->config->n_domains + p->config->n_routes + p->config->plugins.n;
+  const uint32_t n_before = count_elements (p->config);
   if (source[0] == '<')
   {
     p->source = "command line";
@@ -523,16 +530,17 @@ static bool parse_source (struct parser *p, const char *source)
   capture_fini (&p->capture);
   if (!ok && !p->error)
     DDS_ERROR ("%s: unexpected content after the root element\n", p->source);
-  if (ok && p->config->n_domains + p->config->n_routes + p->config->plugins.n == n_before)
+  if (ok && count_elements (p->config) == n_before)
   {
     /* including an empty file, which the parser accepts */
-    DDS_ERROR ("%s: contains no domains, routes or plugins\n", p->source);
+    DDS_ERROR ("%s: contains no domains, routes, processors or plugins\n", p->source);
     ok = false;
   }
   return ok;
 }
 
-static bool resolve_domains (struct dds__router_indices *indices, const struct dds__router_config *config, const char *list, const struct route_refs *refs, const char *route_name)
+/* The list is in the element "what" with this name */
+static bool resolve_domains (struct dds__router_indices *indices, const struct dds__router_config *config, const char *list, const char *source, int line, const char *what, const char *what_name)
 {
   char *copy = ddsrt_strdup (list), *cursor = copy, *name;
   bool ok = true;
@@ -547,10 +555,10 @@ static bool resolve_domains (struct dds__router_indices *indices, const struct d
     while (i < config->n_domains && strcmp (config->domains[i].name, name) != 0)
       i++;
     if (i == config->n_domains)
-      ok = (error (refs->source, refs->line, "route \"%s\": unknown domain \"%s\"", route_name, name) == 0);
+      ok = (error (source, line, "%s \"%s\": unknown domain \"%s\"", what, what_name, name) == 0);
     for (uint32_t j = 0; ok && j < indices->n; j++)
       if (indices->idx[j] == i)
-        ok = (error (refs->source, refs->line, "route \"%s\": domain \"%s\" is listed twice", route_name, name) == 0);
+        ok = (error (source, line, "%s \"%s\": domain \"%s\" is listed twice", what, what_name, name) == 0);
     if (ok)
     {
       indices->idx = ddsrt_realloc (indices->idx, (indices->n + 1) * sizeof (*indices->idx));
@@ -563,8 +571,8 @@ static bool resolve_domains (struct dds__router_indices *indices, const struct d
 
 static bool resolve_route (const struct dds__router_config *config, struct dds__router_config_route *route, const struct route_refs *refs)
 {
-  if (!resolve_domains (&route->from, config, refs->from, refs, route->name) ||
-      !resolve_domains (&route->to, config, route->mesh ? refs->from : refs->to, refs, route->name))
+  if (!resolve_domains (&route->from, config, refs->from, refs->source, refs->line, "route", route->name) ||
+      !resolve_domains (&route->to, config, route->mesh ? refs->from : refs->to, refs->source, refs->line, "route", route->name))
     return false;
   if (route->mesh)
     return route->from.n >= 2 || error (refs->source, refs->line, "mesh \"%s\" has only one domain", route->name) == 0;
@@ -573,6 +581,79 @@ static bool resolve_route (const struct dds__router_config *config, struct dds__
     for (uint32_t j = 0; j < route->to.n; j++)
       if (route->from.idx[i] == route->to.idx[j])
         return error (refs->source, refs->line, "route \"%s\": domain \"%s\" is both source and target", route->name, config->domains[route->from.idx[i]].name) == 0;
+  return true;
+}
+
+static bool resolve_input (struct dds__router_config *config, struct dds__router_config_processor *processor, const struct dds_router_params *elem)
+{
+  if (dds_router_params_check (elem, "name domains topic queue overflow", "") != DDS_RETCODE_OK)
+    return false;
+  const char *name = dds_router_params_attr (elem, "name"), *domains = dds_router_params_attr (elem, "domains");
+  const char *topic = dds_router_params_attr (elem, "topic");
+  const char *queue = dds_router_params_attr (elem, "queue"), *overflow = dds_router_params_attr (elem, "overflow");
+  if (domains == NULL || topic == NULL || *topic == 0)
+    return dds_router_params_error (elem, "requires attributes \"domains\" and \"topic\"") == DDS_RETCODE_OK;
+  processor->inputs = ddsrt_realloc (processor->inputs, (processor->n_inputs + 1) * sizeof (*processor->inputs));
+  struct dds__router_config_input *input = &processor->inputs[processor->n_inputs++];
+  *input = (struct dds__router_config_input) {
+    .name = name ? name : "", .topic = topic, .queue = DEFAULT_QUEUE, .overflow = DDS__ROUTER_OVERFLOW_DROP_OLDEST
+  };
+  if ((queue && !parse_uint32 (queue, 1, INT32_MAX, &input->queue)) || (overflow && !parse_overflow (overflow, &input->overflow)))
+    return dds_router_params_error (elem, "invalid value for attribute \"queue\" or \"overflow\"") == DDS_RETCODE_OK;
+  return resolve_domains (&input->domains, config, domains, elem->source, elem->line, "processor", processor->name);
+}
+
+static bool resolve_output (struct dds__router_config *config, struct dds__router_config_processor *processor, const struct dds_router_params *elem)
+{
+  /* any elements in it are transforms */
+  for (uint32_t i = 0; i < elem->n_attrs; i++)
+    if (strcmp (elem->attrs[i].name, "name") != 0 && strcmp (elem->attrs[i].name, "domain") != 0 && strcmp (elem->attrs[i].name, "topic") != 0)
+      return error (elem->source, elem->line, "unknown attribute \"%s\" of \"Output\"", elem->attrs[i].name) == 0;
+  const char *name = dds_router_params_attr (elem, "name"), *domain = dds_router_params_attr (elem, "domain");
+  const char *topic = dds_router_params_attr (elem, "topic");
+  if (domain == NULL || (topic != NULL && *topic == 0))
+    return dds_router_params_error (elem, "requires an attribute \"domain\", and \"topic\" must not be empty") == DDS_RETCODE_OK;
+  for (uint32_t i = 0; i < processor->n_outputs; i++)
+    if (name && strcmp (processor->outputs[i].name, name) == 0)
+      return dds_router_params_error (elem, "there already is an output with this name") == DDS_RETCODE_OK;
+  uint32_t idx = 0;
+  while (idx < config->n_domains && strcmp (config->domains[idx].name, domain) != 0)
+    idx++;
+  if (idx == config->n_domains)
+    return error (elem->source, elem->line, "processor \"%s\": unknown domain \"%s\"", processor->name, domain) == 0;
+  processor->outputs = ddsrt_realloc (processor->outputs, (processor->n_outputs + 1) * sizeof (*processor->outputs));
+  processor->outputs[processor->n_outputs++] = (struct dds__router_config_output) {
+    .name = name ? name : "", .topic = topic, .domain = idx, .elem = elem
+  };
+  return true;
+}
+
+static bool resolve_processor (struct dds__router_config *config, struct dds__router_config_processor *processor, const struct dds_router_params *elem)
+{
+  processor->elem = elem;
+  if ((processor->name = dds_router_params_attr (elem, "name")) == NULL || *processor->name == 0)
+    return dds_router_params_error (elem, "requires an attribute \"name\"") == DDS_RETCODE_OK;
+  for (const struct dds__router_config_processor *other = config->processors; other != processor; other++)
+    if (strcmp (other->name, processor->name) == 0)
+      return error (elem->source, elem->line, "there already is a processor with name \"%s\"", processor->name) == 0;
+  for (uint32_t i = 0; i < elem->n_children; i++)
+  {
+    const struct dds_router_params *child = elem->children[i];
+    if (strcmp (child->name, "Input") == 0 && !resolve_input (config, processor, child))
+      return false;
+    if (strcmp (child->name, "Output") == 0 && !resolve_output (config, processor, child))
+      return false;
+  }
+  return true;
+}
+
+static bool resolve_processors (struct dds__router_config *config)
+{
+  config->n_processors = config->processor_elems.n;
+  config->processors = ddsrt_calloc (config->n_processors + 1, sizeof (*config->processors));
+  for (uint32_t i = 0; i < config->n_processors; i++)
+    if (!resolve_processor (config, &config->processors[i], config->processor_elems.elems[i]))
+      return false;
   return true;
 }
 
@@ -587,9 +668,10 @@ dds_return_t dds__router_config_init (struct dds__router_config *config, uint32_
     ok = parse_source (&p, sources[i]);
   for (uint32_t i = 0; ok && i < config->n_routes; i++)
     ok = resolve_route (config, &config->routes[i], &p.refs[i]);
-  if (ok && config->n_routes == 0)
+  ok = ok && resolve_processors (config);
+  if (ok && config->n_routes == 0 && config->n_processors == 0)
   {
-    DDS_ERROR ("configuration has no routes\n");
+    DDS_ERROR ("configuration has no routes or processors\n");
     ok = false;
   }
   for (uint32_t i = 0; i < config->n_routes; i++)
@@ -638,12 +720,20 @@ void dds__router_config_fini (struct dds__router_config *config)
     free_components (&route->components);
   }
   ddsrt_free (config->routes);
+  for (uint32_t i = 0; i < config->n_processors; i++)
+  {
+    for (uint32_t j = 0; j < config->processors[i].n_inputs; j++)
+      ddsrt_free (config->processors[i].inputs[j].domains.idx);
+    ddsrt_free (config->processors[i].inputs);
+    ddsrt_free (config->processors[i].outputs);
+  }
+  ddsrt_free (config->processors);
+  free_components (&config->processor_elems);
   free_components (&config->plugins);
   memset (config, 0, sizeof (*config));
 }
 
-/* '*' matches any sequence of characters, '?' any single one */
-static bool match_pattern (const char *pattern, const char *str)
+bool dds__router_match_pattern (const char *pattern, const char *str)
 {
   const char *star = NULL, *retry = NULL;
   while (*str)
@@ -675,7 +765,7 @@ static bool match_pattern (const char *pattern, const char *str)
 static bool match_any (const struct dds__router_strings *patterns, const char *str)
 {
   for (uint32_t i = 0; i < patterns->n; i++)
-    if (match_pattern (patterns->strs[i], str))
+    if (dds__router_match_pattern (patterns->strs[i], str))
       return true;
   return false;
 }

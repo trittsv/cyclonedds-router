@@ -12,11 +12,11 @@
 #define DDS__ROUTER_PIPELINE_H
 
 #include "dds/dds.h"
-#include "dds/ddsi/ddsi_serdata.h"
 #include "dds/router/plugin.h"
 
 #include "dds__router_params.h"
 #include "dds__router_registry.h"
+#include "dds__router_sample.h"
 #include "dds__router_type.h"
 
 #if defined (__cplusplus)
@@ -34,19 +34,6 @@ struct dds_router_endpoint {
   const struct dds__router_type *type; /* NULL if unknown */
   char *topic; /* in the target domain, allocated */
   dds_qos_t *qos;
-};
-
-struct dds_router_sample {
-  struct ddsi_serdata *serdata; /* has a reference */
-  const char *source_topic;
-  const char *type_name;
-  const struct dds__router_type *type; /* NULL if unknown */
-  const ddsi_typeinfo_t *type_info;    /* of the source writer, NULL if it has none */
-
-  /* set by dds__router_pipeline_sample */
-  const struct dds__router_pipeline *pipeline;
-  const struct dds__router_type *data_type;
-  void *data; /* deserialized using data_type, NULL if not needed so far */
 };
 
 /**
@@ -68,6 +55,9 @@ void dds__router_pipeline_free (struct dds__router_pipeline *pipeline);
 
 /** @brief Returns whether any of the transforms requires the type to be known, the pipeline may be NULL */
 bool dds__router_pipeline_needs_type (const struct dds__router_pipeline *pipeline);
+
+/** @brief Changes the source domain, for when it depends on the endpoint */
+void dds__router_pipeline_set_source (struct dds__router_pipeline *pipeline, const struct dds__router_domain_info *source);
 
 /** @brief Applies the transforms to a new writer */
 dds_router_verdict_t dds__router_pipeline_endpoint (const struct dds__router_pipeline *pipeline, struct dds_router_endpoint *endpoint);

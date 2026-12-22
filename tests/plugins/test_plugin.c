@@ -145,6 +145,92 @@ static const dds_router_transform_ops_t drop_odd_ops = {
   .on_sample = drop_odd_on_sample
 };
 
+/* <Sum>: for the type RouterTest::Keyed. Writes the sum of all values received so far to the output "sum",
+   with the instance being that of the input ("1" or "2"). Disposes it if the source writer disposes its
+   instance, and unregisters it if the source writer is lost. Also forwards the samples to the output
+   "copy" if there is one, but only when the source writer is lost. */
+
+struct sum {
+  dds_router_output_t *sum, *copy;
+  int32_t value;
+  uint32_t n_samples;
+  dds_router_sample_t *samples[16];
+};
+
+static dds_return_t sum_create (const dds_router_params_t *params, dds_router_processor_t *processor, void **state)
+{
+  dds_router_output_t *output = dds_router_processor_find_output (processor, "sum");
+  if (output == NULL)
+    return dds_router_params_error (params, "no sum");
+  if (dds_router_output_write (output, &(RouterTest_Keyed) { 0 }, DDS_ROUTER_STATUS_DATA) != DDS_RETCODE_PRECONDITION_NOT_MET)
+    return DDS_RETCODE_ERROR;
+  dds_qos_t *qos = dds_create_qos ();
+  dds_qset_durability (qos, DDS_DURABILITY_TRANSIENT_LOCAL);
+  dds_qset_writer_data_lifecycle (qos, false);
+  const dds_return_t rc = dds_router_output_set_type (output, &RouterTest_Keyed_desc, qos);
+  dds_delete_qos (qos);
+  if (rc != DDS_RETCODE_OK)
+    return rc;
+  struct sum *s = calloc (1, sizeof (*s));
+  if (s == NULL)
+    return DDS_RETCODE_OUT_OF_RESOURCES;
+  s->sum = output;
+  s->copy = dds_router_processor_find_output (processor, "copy");
+  *state = s;
+  return DDS_RETCODE_OK;
+}
+
+static uint32_t sum_id (const dds_router_input_t *input)
+{
+  return (uint32_t) strtoul (dds_router_input_name (input), NULL, 10);
+}
+
+static void sum_on_sample (void *state, const dds_router_input_t *input, dds_router_sample_t *sample)
+{
+  struct sum *s = state;
+  const void *data;
+  if (dds_router_sample_get (sample, &RouterTest_Keyed_desc, &data) != DDS_RETCODE_OK)
+    return;
+  s->value += ((const RouterTest_Keyed *) data)->value;
+  const RouterTest_Keyed sum = { .id = sum_id (input), .value = s->value };
+  if (dds_router_output_write (s->sum, &sum, dds_router_sample_status (sample)) != DDS_RETCODE_OK)
+    abort ();
+  if (s->copy && s->n_samples < sizeof (s->samples) / sizeof (s->samples[0]))
+    s->samples[s->n_samples++] = dds_router_sample_copy (sample);
+}
+
+static void sum_on_source_lost (void *state, const dds_router_input_t *input, dds_instance_handle_t writer)
+{
+  struct sum *s = state;
+  const RouterTest_Keyed key = { .id = sum_id (input) };
+  (void) dds_router_output_write (s->sum, &key, DDS_ROUTER_STATUS_UNREGISTER);
+  for (uint32_t i = 0; i < s->n_samples; i++)
+    if (dds_router_sample_source_writer (s->samples[i]) == writer && dds_router_output_forward (s->copy, s->samples[i]) != DDS_RETCODE_OK)
+      abort ();
+}
+
+static void sum_destroy (void *state)
+{
+  struct sum *s = state;
+  for (uint32_t i = 0; i < s->n_samples; i++)
+  {
+    /* the data must still be accessible, but the source writers are gone */
+    const void *data;
+    if (dds_router_sample_get (s->samples[i], &RouterTest_Keyed_desc, &data) != DDS_RETCODE_OK ||
+        dds_router_output_forward (s->copy, s->samples[i]) != DDS_RETCODE_ALREADY_DELETED)
+      abort ();
+    dds_router_sample_free (s->samples[i]);
+  }
+  free (s);
+}
+
+static const dds_router_processor_ops_t sum_ops = {
+  .create = sum_create,
+  .destroy = sum_destroy,
+  .on_sample = sum_on_sample,
+  .on_source_lost = sum_on_source_lost
+};
+
 DDS_ROUTER_DECLARE_PLUGIN (test_plugin);
 
 dds_return_t test_plugin_create_router_plugin (dds_router_registry_t *registry, uint32_t abi_version, const dds_router_params_t *params)
@@ -170,7 +256,8 @@ dds_return_t test_plugin_create_router_plugin (dds_router_registry_t *registry, 
     return rc;
   if ((rc = dds_router_register_transform (registry, "SetValue", &set_value_ops, sizeof (set_value_ops))) != DDS_RETCODE_OK ||
       (rc = dds_router_register_transform (registry, "AddOne", &add_one_ops, sizeof (add_one_ops))) != DDS_RETCODE_OK ||
-      (rc = dds_router_register_transform (registry, "DropOdd", &drop_odd_ops, sizeof (drop_odd_ops))) != DDS_RETCODE_OK)
+      (rc = dds_router_register_transform (registry, "DropOdd", &drop_odd_ops, sizeof (drop_odd_ops))) != DDS_RETCODE_OK ||
+      (rc = dds_router_register_processor (registry, "Sum", &sum_ops, sizeof (sum_ops))) != DDS_RETCODE_OK)
     return rc;
   return DDS_RETCODE_OK;
 }

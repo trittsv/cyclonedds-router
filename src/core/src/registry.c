@@ -30,11 +30,18 @@ struct transform {
   struct dds_router_transform_ops ops;
 };
 
+struct processor {
+  char *name;
+  struct dds_router_processor_ops ops;
+};
+
 struct dds_router_registry {
   uint32_t n_libs;
   void **libs;
   uint32_t n_transforms;
   struct transform *transforms;
+  uint32_t n_processors;
+  struct processor *processors;
   uint32_t n_types;
   const dds_topic_descriptor_t **types;
 };
@@ -114,6 +121,9 @@ void dds__router_registry_free (struct dds_router_registry *registry)
   for (uint32_t i = 0; i < registry->n_transforms; i++)
     ddsrt_free (registry->transforms[i].name);
   ddsrt_free (registry->transforms);
+  for (uint32_t i = 0; i < registry->n_processors; i++)
+    ddsrt_free (registry->processors[i].name);
+  ddsrt_free (registry->processors);
   ddsrt_free (registry->types);
   for (uint32_t i = 0; i < registry->n_libs; i++)
     lib_close (registry->libs[i]);
@@ -179,27 +189,59 @@ const struct dds_router_transform_ops *dds__router_registry_find (const struct d
   return NULL;
 }
 
-dds_return_t dds_router_register_transform (dds_router_registry_t *registry, const char *name, const dds_router_transform_ops_t *ops, size_t ops_size)
+const struct dds_router_processor_ops *dds__router_registry_find_processor (const struct dds_router_registry *registry, const char *name)
 {
-  if (registry == NULL || name == NULL || ops == NULL)
-    return DDS_RETCODE_BAD_PARAMETER;
-  if (dds__router_registry_find (registry, name))
+  for (uint32_t i = 0; i < registry->n_processors; i++)
+    if (strcmp (registry->processors[i].name, name) == 0)
+      return &registry->processors[i].ops;
+  return NULL;
+}
+
+static dds_return_t check_component (const struct dds_router_registry *registry, const char *name, bool supported)
+{
+  if (dds__router_registry_find (registry, name) || dds__router_registry_find_processor (registry, name))
   {
     DDS_ERROR ("there already is a component with name \"%s\"\n", name);
     return DDS_RETCODE_PRECONDITION_NOT_MET;
   }
-  /* The plugin may be older than the router, then any new operations are NULL. If it is newer it
-     could rely on something that the router doesn't do. */
-  if (ops_size > sizeof (*ops) || (ops->flags & ~(DDS_ROUTER_MODIFIES | DDS_ROUTER_NEEDS_TYPE)))
+  if (!supported)
   {
     DDS_ERROR ("component \"%s\" requires a newer version of the router\n", name);
     return DDS_RETCODE_UNSUPPORTED;
   }
+  return DDS_RETCODE_OK;
+}
+
+/* The plugin may be older than the router, then any new operations are NULL. If it is newer it could
+   rely on something that the router doesn't do. */
+
+dds_return_t dds_router_register_transform (dds_router_registry_t *registry, const char *name, const dds_router_transform_ops_t *ops, size_t ops_size)
+{
+  if (registry == NULL || name == NULL || ops == NULL)
+    return DDS_RETCODE_BAD_PARAMETER;
+  const dds_return_t rc = check_component (registry, name, ops_size <= sizeof (*ops) && !(ops->flags & ~(DDS_ROUTER_MODIFIES | DDS_ROUTER_NEEDS_TYPE)));
+  if (rc != DDS_RETCODE_OK)
+    return rc;
   registry->transforms = ddsrt_realloc (registry->transforms, (registry->n_transforms + 1) * sizeof (*registry->transforms));
   struct transform *t = &registry->transforms[registry->n_transforms++];
   memset (t, 0, sizeof (*t));
   t->name = ddsrt_strdup (name);
   memcpy (&t->ops, ops, ops_size);
+  return DDS_RETCODE_OK;
+}
+
+dds_return_t dds_router_register_processor (dds_router_registry_t *registry, const char *name, const dds_router_processor_ops_t *ops, size_t ops_size)
+{
+  if (registry == NULL || name == NULL || ops == NULL)
+    return DDS_RETCODE_BAD_PARAMETER;
+  const dds_return_t rc = check_component (registry, name, ops_size <= sizeof (*ops) && !(ops->flags & ~DDS_ROUTER_NEEDS_TYPE));
+  if (rc != DDS_RETCODE_OK)
+    return rc;
+  registry->processors = ddsrt_realloc (registry->processors, (registry->n_processors + 1) * sizeof (*registry->processors));
+  struct processor *p = &registry->processors[registry->n_processors++];
+  memset (p, 0, sizeof (*p));
+  p->name = ddsrt_strdup (name);
+  memcpy (&p->ops, ops, ops_size);
   return DDS_RETCODE_OK;
 }
 

@@ -18,11 +18,14 @@ add_library(router_objects OBJECT
   src/edge.c
   src/params.c
   src/pipeline.c
+  src/processor.c
   src/reader_cache.c
   src/registry.c
   src/router.c
+  src/sample.c
   src/sertype.c
-  src/type.c)
+  src/type.c
+  src/writer.c)
 set_target_properties(router_objects PROPERTIES
   POSITION_INDEPENDENT_CODE TRUE
   C_VISIBILITY_PRESET hidden)

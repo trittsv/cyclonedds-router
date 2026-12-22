@@ -446,7 +446,7 @@ CU_Test (router_edge, writer_deleted_before_forwarding, .fini = test_fini, .time
     {
       if (i == 2)
         start (e);
-      wait_writer_lost (rd, (uint32_t) i, 0);
+      test_wait_writer_lost (rd, (uint32_t) i, 0);
       test_expect (rd, type, (i == 2) ? "1=1? 2=2?" : "3=3?");
     }
   }
@@ -489,7 +489,7 @@ CU_Test (router_edge, liveliness, .fini = test_fini, .timeout = 60)
   CU_ASSERT_EQ_FATAL (get_stats (e).mirrors, 0);
 
   apply (type, dds_write, wr, 1, 11);
-  wait_writer_lost (rd, 2, 0);
+  test_wait_writer_lost (rd, 2, 0);
   test_expect (rd, type, "1=11?");
   CU_ASSERT_EQ_FATAL (get_stats (e).mirrors, 0);
   delete (wr);
