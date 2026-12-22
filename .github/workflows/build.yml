@@ -2,13 +2,17 @@ name: build
 
 on:
   push:
-    branches: ["master"]
+    branches: ["**"]
   pull_request:
     branches: ["master"]
   workflow_dispatch:
 
 permissions:
   contents: read
+
+defaults:
+  run:
+    shell: bash
 
 env:
   CYCLONEDDS_VERSION: "11.1.0"
@@ -22,8 +26,9 @@ jobs:
           - { name: "Linux gcc Release", os: "ubuntu-24.04", build_type: "Release", sanitizer: "none", cc: "gcc", cxx: "g++" }
           - { name: "Linux gcc Debug ASan+UBSan", os: "ubuntu-24.04", build_type: "Debug", sanitizer: "address,undefined", cc: "gcc", cxx: "g++" }
           - { name: "Linux clang Debug TSan", os: "ubuntu-24.04", build_type: "Debug", sanitizer: "thread", cc: "clang", cxx: "clang++" }
-          - { name: "macOS clang Release", os: "macos-14", build_type: "Release", sanitizer: "none", cc: "clang", cxx: "clang++" }
-          - { name: "macOS clang Debug ASan+UBSan", os: "macos-14", build_type: "Debug", sanitizer: "address,undefined", cc: "clang", cxx: "clang++" }
+          - { name: "macOS clang Release", os: "macos-15", build_type: "Release", sanitizer: "none", cc: "clang", cxx: "clang++" }
+          - { name: "macOS clang Debug ASan+UBSan", os: "macos-15", build_type: "Debug", sanitizer: "address,undefined", cc: "clang", cxx: "clang++" }
+          - { name: "Windows MSVC Release", os: "windows-2022", build_type: "Release", sanitizer: "none", cc: "cl", cxx: "cl", werror: "OFF" }
     name: ${{ matrix.config.name }}
     runs-on: ${{ matrix.config.os }}
     env:
@@ -39,7 +44,7 @@ jobs:
 
       - name: Cache Cyclone DDS
         id: cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6.1.0
         with:
           path: cyclonedds-install
           key: cyclonedds-${{ env.CYCLONEDDS_VERSION }}-${{ matrix.config.os }}-${{ matrix.config.cc }}-${{ matrix.config.sanitizer }}
@@ -55,7 +60,7 @@ jobs:
             -DCMAKE_INSTALL_PREFIX="$PWD/cyclonedds-install" \
             -DSANITIZER="$SANITIZER" \
             -DBUILD_DDSPERF=OFF
-          cmake --build cyclonedds/build --parallel 4 --target install
+          cmake --build cyclonedds/build --config RelWithDebInfo --parallel 4 --target install
         env:
           SANITIZER: ${{ matrix.config.sanitizer }}
           ASAN_OPTIONS: detect_leaks=0 # idlc is run during the build
@@ -68,15 +73,20 @@ jobs:
             -DCMAKE_INSTALL_PREFIX="$PWD/install" \
             -DSANITIZER=${{ matrix.config.sanitizer }} \
             -DBUILD_TESTING=ON \
-            -DWERROR=ON
+            -DWERROR=${{ matrix.config.werror || 'ON' }}
 
       - name: Build
-        run: cmake --build build --parallel 4 --target install
+        run: cmake --build build --config ${{ matrix.config.build_type }} --parallel 4 --target install
         env:
           ASAN_OPTIONS: detect_leaks=0 # idlc is run during the build
 
+      # Windows has no equivalent of an rpath
+      - name: Set the path for libraries
+        if: runner.os == 'Windows'
+        run: cygpath -w "$PWD/cyclonedds-install/bin" >> "$GITHUB_PATH"
+
       - name: Test
-        run: ctest --test-dir build --parallel 4 --output-on-failure
+        run: ctest --test-dir build --build-config ${{ matrix.config.build_type }} --parallel 4 --output-on-failure
         env:
           UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
           TSAN_OPTIONS: suppressions=${{ github.workspace }}/tests/tsan.supp
