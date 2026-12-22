@@ -11,7 +11,16 @@
 #
 include(GenerateExportHeader)
 
-add_library(router src/router.c)
+# The internal functions are not exported from the library, the tests link the objects instead
+add_library(router_objects OBJECT
+  src/router.c
+  src/sertype.c)
+set_target_properties(router_objects PROPERTIES
+  POSITION_INDEPENDENT_CODE TRUE
+  C_VISIBILITY_PRESET hidden)
+target_compile_definitions(router_objects PRIVATE router_EXPORTS)
+
+add_library(router $<TARGET_OBJECTS:router_objects>)
 add_library(${PROJECT_NAME}::router ALIAS router)
 
 configure_file(
@@ -20,17 +29,21 @@ configure_file(
 generate_export_header(
   router BASE_NAME DDS_ROUTER EXPORT_FILE_NAME include/dds/router/export.h)
 
+target_include_directories(router_objects
+  PUBLIC
+    "${CMAKE_CURRENT_LIST_DIR}/include"
+    "${CMAKE_CURRENT_BINARY_DIR}/include"
+    "${CMAKE_CURRENT_LIST_DIR}/src")
+target_link_libraries(router_objects PUBLIC CycloneDDS::ddsc)
 target_include_directories(router
   PUBLIC
     "$<BUILD_INTERFACE:${CMAKE_CURRENT_LIST_DIR}/include>"
     "$<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}/include>"
-    "$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>"
-  PRIVATE
-    "${CMAKE_CURRENT_LIST_DIR}/src")
+    "$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>")
 target_link_libraries(router PUBLIC CycloneDDS::ddsc)
 set_target_properties(router PROPERTIES
   OUTPUT_NAME "cyclonedds-router"
-  C_VISIBILITY_PRESET hidden
+  LINKER_LANGUAGE C
   VERSION ${PROJECT_VERSION}
   SOVERSION ${PROJECT_VERSION_MAJOR})
 if(WIN32)

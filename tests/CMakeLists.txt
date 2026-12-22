@@ -20,8 +20,8 @@ target_include_directories(test_common PUBLIC "${CMAKE_CURRENT_LIST_DIR}/common"
 target_link_libraries(test_common PUBLIC
   ucunit test_types test_types_no_type_info CycloneDDS::ddsc)
 
-add_cunit_executable(cunit_router harness.c)
-target_link_libraries(cunit_router PRIVATE test_common router)
+add_cunit_executable(cunit_router harness.c sertype.c)
+target_link_libraries(cunit_router PRIVATE test_common router_objects)
 
 add_test(NAME tool_version COMMAND cyclonedds-router --version)
 set_tests_properties(tool_version PROPERTIES

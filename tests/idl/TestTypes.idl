@@ -28,4 +28,10 @@ module RouterTest {
     @key string name;
     int32 value;
   };
+  // For samples that don't fit in a single message
+  @final @topic
+  struct Blob {
+    @key uint32 id;
+    sequence<octet> data;
+  };
 };
