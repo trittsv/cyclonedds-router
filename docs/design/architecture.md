@@ -91,7 +91,7 @@ Sie werden mit dem Executable ausgeliefert, sind aber eigene Bibliotheken.
 
 | Plugin | Komponenten | Typ nötig |
 |---|---|---|
-| `std-transforms` | `TopicRename`, `Partition` (Map, Prefix, Postfix, Regex), `Qos`, `RateLimit` | nein |
+| `std-transforms` | `TopicRename`, `Partition` (Map, Prefix, Postfix), `Qos` (alle drei umgesetzt), `RateLimit` | nein |
 | `std-processors` | `Merge`, `Split` (nach Quelle, Partition, Topic) | nein |
 | `std-processors` | `Latest`, `Split` nach Key | Keyhash oder Typ |
 | `std-field` | `Field` (setzen, kopieren, löschen), `Aggregate`, `Join` | ja |
@@ -167,7 +167,7 @@ Die Einstufung „korrekt“ gilt erst, wenn die Abnahmetests aus Abschnitt 13 f
 - Jede Route wird in einzelne Kanten (Quelle → Ziel) aufgelöst. Jede Kante hat ihre eigene Pipeline mit eigenen Komponenten-Instanzen.
 - **Automatische Routen** entstehen bei der Discovery (Include/Exclude). **Statische Routen** (`<Topic>`) legen Reader und Writer sofort an. Der Typ kommt dann aus `<TypeMap>`.
 - **Bidirektional bzw. Mesh** sind nur ohne verändernde Komponenten erlaubt, also nur mit Include/Exclude. Sonst braucht es zwei gerichtete Routen. Eine Prüfung auf Umkehrbarkeit gibt es nicht, und eine solche Route wird beim Laden abgelehnt.
-- **Variablen:** `${source.name}`, `${source.id}`, `${target.name}`, `${target.id}`, `${env:VAR}`. Der Kern stellt dafür nur die Hilfsfunktion `dds_router_expand()` bereit, die Plugins nutzen.
+- **Variablen:** `${source.name}`, `${source.id}`, `${target.name}`, `${target.id}`. Der Kern stellt dafür nur die Hilfsfunktion `dds_router_endpoint_expand()` bereit, die Plugins nutzen. Umgebungsvariablen (`${VAR}`, `${VAR:-Standard}`) ersetzt er schon beim Laden.
 
 ### 6.2 Bridges: Reader und gespiegelte Writer
 
@@ -226,13 +226,13 @@ Der Kern stellt für Processors nur das Gerüst bereit: Inputs, Outputs, Timer u
 
 ### 7.1 Der Kern kennt keine Komponenten-Elemente
 
-Innerhalb von `<Route>` und `<Processors>` steht jedes unbekannte Element für eine Komponente aus der Registry: Der Elementname ist der Komponentenname, Attribute und Kind-Elemente sind ihre Parameter. `<TopicRename …/>` ist also nicht im Kern definiert, sondern eine Komponente aus `std-transforms`. Nutzer-Komponenten werden über `<Transform component="plugin.name">` oder `<Processor component="plugin.name">` angesprochen.
+Innerhalb von `<Route>` und `<Processors>` steht jedes unbekannte Element für eine Komponente aus der Registry: Der Elementname ist der Komponentenname, Attribute und Kind-Elemente sind ihre Parameter. `<TopicRename …/>` ist also nicht im Kern definiert, sondern eine Komponente aus `std-transforms`. Komponenten aus eigenen Plugins stehen genauso in der Route, z. B. `<SizeLimit bytes="10000"/>` aus `examples/plugin_c`. Namen müssen über alle geladenen Plugins eindeutig sein, sonst lehnt der Router das Laden ab.
 
-Plugins können ein XSD-Fragment für ihre Elemente mitliefern. Damit lässt sich die Gesamtkonfiguration validieren, ohne dass die XSD des Kerns sie kennt.
+Die XSD enthält die Elemente von `std_transforms`. Elemente anderer Plugins kennt sie nicht (XSD 1.0 erlaubt keine Wildcard für denselben Namespace neben `Include`). Diese prüft nur `--check`, denn dabei werden die Plugins geladen und alle Komponenten einmal probeweise angelegt.
 
 ### 7.2 Gesamtbeispiel
 
-**Umgesetzt** sind bisher `Domains`, `Route` und `Mesh` mit `Include`/`Exclude` auf Topic-Namen, `queue` und `overflow`. Alles andere lehnt der Router beim Laden mit Datei, Zeile und Namen des Elements ab. Er ignoriert nichts stillschweigend.
+**Umgesetzt** sind bisher `Plugins`, `Domains`, `Route` und `Mesh` mit `Include`/`Exclude` auf Topic-Namen, `queue`, `overflow` und Transform-Komponenten, darunter `TopicRename`, `Partition` und `Qos`. Alles andere lehnt der Router beim Laden mit Datei, Zeile und Namen des Elements ab. Er ignoriert nichts stillschweigend.
 
 ```xml
 <CycloneDDSRouter xmlns="https://cdds.io/router/config">
@@ -270,14 +270,14 @@ Plugins können ein XSD-Fragment für ihre Elemente mitliefern. Damit lässt sic
 
     <Route name="fanin" from="d4,d5" to="d9">
       <Include topic="rt/*"/>
-      <TopicRename match="^rt/(.*)$" replace="${source.name}/rt/\1"/>
+      <TopicRename match="rt/*" replace="${source.name}/rt/\1"/>
       <Partition>
         <Map from="" to="default"/>
         <Prefix>${source.name}/</Prefix>
       </Partition>
       <Qos><Reliability kind="best_effort"/></Qos>
       <RateLimit hz="10"/>
-      <Transform component="fleet.unit_conv"/>
+      <UnitConv/>                                      <!-- aus dem Plugin fleet -->
     </Route>
 
     <Route name="config" from="d9" to="d4,d5">
@@ -290,11 +290,13 @@ Plugins können ein XSD-Fragment für ihre Elemente mitliefern. Damit lässt sic
     </Mesh>
   </Routes>
 
-  <Admin domain="d9" topic-prefix="router/${env:HOSTNAME}" statistics-period="5s"/>
+  <Admin domain="d9" topic-prefix="router/${HOSTNAME}" statistics-period="5s"/>
 </CycloneDDSRouter>
 ```
 
 - Die Reihenfolge der Komponenten in einer Route entspricht der Reihenfolge in der Pipeline.
+- **Muster statt Regex:** `match` und `from` nutzen dieselben Muster wie `Include` (`*`, `?`), `\1` bis `\9` stehen für das, was der jeweilige `*` erfasst hat. Regex gibt es nicht in allen C-Laufzeiten (Windows) und käme nur mit eigenem Code oder einer weiteren Abhängigkeit. Reicht das Muster nicht, kann ein Plugin es übernehmen.
+- Eine Komponente, die etwas verändert (`DDS_ROUTER_MODIFIES`), ist in `<Mesh>` nicht erlaubt.
 - **Laden wie bei Cyclone, aber per Parameter:** Die Konfiguration kommt nur über die Kommandozeile, `cyclonedds-router -c <quelle>`, keine Umgebungsvariable. `-c` darf mehrfach angegeben werden und nimmt wie `CYCLONEDDS_URI` Dateien (`file://…` oder Pfad) oder Inline-XML an. Mehrere Quellen werden in der angegebenen Reihenfolge zusammengeführt, `${VAR}` wird wie bei Cyclone expandiert.
 - Die Cyclone-Konfiguration einer Domain wird unverändert übernommen (inline als `<CycloneDDS>` oder per `config="…"`), es gibt keine eigene Syntax für Netzwerk- oder Discovery-Einstellungen.
 - `CYCLONEDDS_URI` wirkt auf den Router nicht. Variablen in Attributen des Routers haben Cyclones Syntax (`${NAME}`, `${NAME:-Standard}`). In der eingebetteten Cyclone-Konfiguration löst Cyclone sie selbst auf.
@@ -305,6 +307,13 @@ Plugins können ein XSD-Fragment für ihre Elemente mitliefern. Damit lässt sic
 - `<Admin>` ist die Konfiguration des `admin`-Plugins.
 
 ## 8. Plugin-API
+
+**Umgesetzt** sind Laden, Registry, Transform-Komponenten, Parameter und der Zugriff auf Endpoints und serialisierte Samples. Verbindlich ist der Header `dds/router/plugin.h`. `DDS_ROUTER_ABI_VERSION` ist 0, bis die Schnittstelle eingefroren wird. Die folgenden Abschnitte zeigen den geplanten Endzustand. Noch offen sind alles mit Typbezug (`sample_as`, `NEEDS_TYPE`, `register_type`, nach AP 2.4), Processors sowie `ref`/`unref` und Quell-Metadaten von Samples, für die es noch keinen Nutzer gibt. Abweichungen, die sich beim Umsetzen ergeben haben:
+
+- Es gibt nur `PASS` und `DROP`. Dass etwas geändert wurde, weiß der Kern durch `set_cdr`.
+- Partitionen werden über das QoS-Objekt geändert (`dds_router_endpoint_qos`), eigene Funktionen dafür wären doppelt.
+- Pro Kante gibt es eine Instanz jeder Komponente, die nur deren Worker benutzt. Plugins brauchen dafür keine Locks.
+- Ändert `set_cdr` den Key, stimmt der weitergegebene Keyhash nicht mehr. Bis es den Type Resolver gibt, ist das nicht erlaubt.
 
 ### 8.1 Einstieg und Registry (`dds/router/plugin.h`)
 
@@ -434,7 +443,7 @@ idlc_generate(TARGET fleet_types FILES Fleet.idl)
 cyclonedds_router_add_plugin(fleet SOURCES fleet.c LINK fleet_types)  # baut router_fleet
 ```
 
-Der Helfer setzt den Bibliotheksnamen `router_<type>` und prüft, dass `<type>_create_router_plugin` exportiert wird. Mit `<Plugin type="fleet"/>` ist das Plugin dann ohne Pfadangabe ladbar.
+Der Helfer setzt den Bibliotheksnamen `router_<type>`. Mit `<Plugin type="fleet"/>` ist das Plugin ohne Pfadangabe ladbar, wenn es im Suchpfad oder neben der Bibliothek des Routers liegt.
 
 ## 9. Betrieb
 

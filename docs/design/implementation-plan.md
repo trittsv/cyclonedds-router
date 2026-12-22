@@ -122,14 +122,22 @@ Fällt G1 negativ aus, wird zuerst die Architektur angepasst, bevor Phase 2 begi
 | 2.3 Bridges | Reader-Gruppierung, Spiegel-Writer aus dem Spike, Quellzuordnung bei überlappenden Partitionen, Fan-in-Regel `instances="shared"` | 2.2 | T6, T3 mit drei Domains | M |
 | 2.4 Type Resolver | TypeInfo der Quelle aus der Discovery, `dds_find_topic` bzw. `dds_create_topic_descriptor` asynchron mit Timeout, Key-Funktionen an den Sertype, Kanten mit `NEEDS_TYPE` erst nach erfolgter Auflösung anlegen, Zustand „wartet auf Typ“ | 2.3 | T7 (mit einem Test-Filter-Plugin) | M |
 | 2.5 Plugin-ABI v1 und Pipeline-Host | `plugin.h` mit Registry, Loader nach dem PSMX-Muster (`<Plugin type library>`, Standardname `router_<type>`, Einstieg `<type>_create_router_plugin`, `ddsrt_dlopen`/`ddsrt_dlsym`, ABI-Prüfung, Größe der Ops-Strukturen), Transform-Ops, Accessoren für Endpoint und Sample, Copy-on-Write, `ref`/`unref`, `dds_router_expand`, Statistik-Zähler. Anschließend wird die **ABI v1 eingefroren** | 2.3, G1 | T8, Header als C++ | L |
-| 2.6 `std-transforms` | `TopicRename`, `Partition` (Map, Prefix, Postfix, Regex), `Qos` als eigene Plugin-Bibliothek, inklusive XSD-Fragment | 2.5 | Integrationstests je Komponente, Partition-Beispiel aus den Anforderungen | M |
+| 2.6 `std-transforms` | `TopicRename`, `Partition` (Map, Prefix, Postfix), `Qos` als eigene Plugin-Bibliothek, inklusive XSD-Fragment | 2.5 | Integrationstests je Komponente, Partition-Beispiel aus den Anforderungen | M |
 | 2.7 CLI | `cyclonedds-router -c <quelle>` (mehrfach möglich, Datei oder Inline-XML wie bei `CYCLONEDDS_URI`, aber ohne Umgebungsvariable), `--check` (nur validieren), Log-Level, sauberes Beenden bei SIGINT/SIGTERM, Exit-Codes | 2.1 | Smoke-Test in der CI | S |
 | 2.8 Beispiele und Doku | `examples/config/` (die Szenarien aus den Anforderungen), `examples/plugin_c/`, Sphinx-Gerüst, Benutzerhandbuch für Konfiguration und Plugin-API | 2.6, 2.7 | Beispiele laufen in der CI | M |
 | 2.9 Release 0.1 | Windows in der CI-Matrix, Installation und CPack, Versionierung, Changelog | alle | Pakete bauen auf allen drei Plattformen | S |
 
+**Stand AP 2.5 und 2.6:** Umgesetzt in `src/core/src/{params,registry,pipeline}.c`, `src/plugins/std_transforms` und `examples/plugin_c`. Topic-Namen, Partitionen und QoS lassen sich per Konfiguration ändern, eigene Plugins können Writer und Samples verwerfen und serialisierte Daten ändern. Ergebnisse:
+
+- Der Spiegel bekommt ein eigenes Topic, denn eine Komponente kann den Namen pro Quell-Writer unterschiedlich setzen.
+- Cyclone exportiert `ddsrt_dlopen`/`ddsrt_dlsym` nicht. Der Router hat dafür rund 50 Zeilen eigenen Code, die Windows-Variante ist ungetestet.
+- `--check` lädt auch die Plugins und prüft deren Parameter.
+- Statt Regex gibt es Muster mit `*` und `?` (Architektur 7.2).
+- Noch offen: alles mit Typbezug (nach 2.4), Einfrieren der ABI, Prüfung der XSD für Elemente fremder Plugins.
+
 **Stand AP 2.1, 2.2 und 2.7:** Umgesetzt in `src/core/src/config.c`, `router.c` und `src/tool/main.c`. Das Programm verbindet Domains per Konfigurationsdatei (Fan-out, Fan-in, Mesh, Include/Exclude auf Topic-Namen). Noch offen:
 
-- 2.1: Komponenten und ihre Parameter (mit 2.5), Prüfung der Security-Policy, `queue` und `overflow` sind noch nicht pro Topic einstellbar
+- 2.1: Prüfung der Security-Policy, `queue` und `overflow` sind noch nicht pro Topic einstellbar
 - 2.2: Filter auf Typ- und Partitionsnamen
 - 2.3: Fan-in-Regel `instances="shared"`. Bis dahin teilen sich mehrere Quellen im selben Ziel-Topic die Instanzen ohne Warnung
 - 2.7: Windows-Teil (Signalbehandlung) ist geschrieben, aber nie gebaut worden
