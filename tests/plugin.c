@@ -132,6 +132,34 @@ CU_Test (router_plugin, partition, .fini = test_fini, .timeout = 60)
   dds_router_delete (router);
 }
 
+/* Forwarding some of the partitions, for splitting a topic by partition */
+CU_Test (router_plugin, partition_unmatched, .fini = test_fini, .timeout = 60)
+{
+  static const struct { const char *partitions[2]; const char *expected; } tests[] = {
+    { { "a", "robot1" }, "x1" }, { { "dst", "src" }, "y" }, { { "a", "b" }, NULL }
+  };
+  const struct test_type *type = &test_types[0];
+  const dds_entity_t app1 = test_create_participant (1), app2 = test_create_participant (2);
+  dds_router_t *router = start_router (STD, "<Partition unmatched=\"drop\"><Map from=\"robot*\" to=\"x\\1\"/><Map from=\"${target.name}\" to=\"y\"/></Partition>");
+  for (size_t i = 0; i < sizeof (tests) / sizeof (tests[0]); i++)
+  {
+    char name[16];
+    (void) snprintf (name, sizeof (name), "topic_%d", (int) i);
+    const dds_entity_t rd = test_create_reader (app2, type, name, "*");
+    dds_qos_t *qos = test_create_qos ();
+    dds_qset_partition (qos, 2, (const char **) tests[i].partitions);
+    const dds_entity_t wr = dds_create_writer (app1, dds_create_topic (app1, type->desc, name, NULL, NULL), qos, NULL);
+    CU_ASSERT_GT_FATAL (wr, 0);
+    dds_delete_qos (qos);
+    test_wait_matched (wr, 1);
+    if (tests[i].expected)
+      expect_partitions (rd, tests[i].expected);
+    write (type, wr, 1, 10);
+    test_expect (rd, type, tests[i].expected ? "1=10" : "");
+  }
+  dds_router_delete (router);
+}
+
 CU_Test (router_plugin, qos, .fini = test_fini, .timeout = 60)
 {
   const struct test_type *type = &test_types[0];
@@ -325,6 +353,8 @@ CU_Test (router_plugin, errors)
     { STD, ROUTE ("<TopicRename prefix=\"${source.foo}\"/>"), "unknown variable ${source.foo}" },
     { STD, ROUTE ("<Partition/>"), "requires at least one of the elements" },
     { STD, ROUTE ("<Partition><Foo/></Partition>"), "unknown element \"Foo\"" },
+    { STD, ROUTE ("<Partition unmatched=\"x\"><Prefix>a</Prefix></Partition>"), "must be \"keep\" or \"drop\"" },
+    { STD, ROUTE ("<Partition unmatched=\"drop\"><Prefix>a</Prefix></Partition>"), "requires a \"Map\"" },
     { STD, ROUTE ("<Partition><Map from=\"a\"/></Partition>"), "requires attributes \"from\" and \"to\"" },
     { STD, ROUTE ("<Partition><Prefix>a</Prefix><Prefix>b</Prefix></Partition>"), "specified more than once" },
     { STD, ROUTE ("<Qos><Foo/></Qos>"), "unknown element \"Foo\"" },

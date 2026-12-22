@@ -141,6 +141,9 @@
       <xs:element name="Prefix" type="xs:string"/>
       <xs:element name="Postfix" type="xs:string"/>
     </xs:choice>
+    <xs:attribute name="unmatched" type="xs:string" default="keep">
+      <xs:annotation><xs:documentation>What to do with partitions that don't match any Map: keep, or drop. A writer without any partitions left isn't forwarded.</xs:documentation></xs:annotation>
+    </xs:attribute>
   </xs:complexType>
 
   <xs:complexType name="qos">
