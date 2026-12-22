@@ -47,7 +47,7 @@ jobs:
         uses: actions/cache@v6.1.0
         with:
           path: cyclonedds-install
-          key: cyclonedds-${{ env.CYCLONEDDS_VERSION }}-${{ matrix.config.os }}-${{ matrix.config.cc }}-${{ matrix.config.sanitizer }}
+          key: cyclonedds-${{ env.CYCLONEDDS_VERSION }}-${{ matrix.config.os }}-${{ matrix.config.cc }}-${{ matrix.config.build_type }}-${{ matrix.config.sanitizer != 'none' }}
 
       # Built with the same sanitizers as the router: the thread sanitizer reports false positives
       # if it doesn't know about the synchronization inside Cyclone DDS
@@ -86,7 +86,11 @@ jobs:
         run: cygpath -w "$PWD/cyclonedds-install/bin" >> "$GITHUB_PATH"
 
       - name: Test
-        run: ctest --test-dir build --build-config ${{ matrix.config.build_type }} --parallel 4 --output-on-failure
+        run: ctest --test-dir build --build-config ${{ matrix.config.build_type }} --parallel 4 --output-on-failure --output-junit results.xml
         env:
           UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
           TSAN_OPTIONS: suppressions=${{ github.workspace }}/tests/tsan.supp
+
+      - name: Report failed tests
+        if: failure() && hashFiles('build/results.xml') != ''
+        run: ${{ runner.os == 'Windows' && 'python' || 'python3' }} scripts/annotate-tests.py build/results.xml
