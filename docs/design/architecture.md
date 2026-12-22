@@ -91,9 +91,8 @@ Sie werden mit dem Executable ausgeliefert, sind aber eigene Bibliotheken.
 
 | Plugin | Komponenten | Typ nötig |
 |---|---|---|
-| `std-transforms` | `TopicRename`, `Partition` (Map, Prefix, Postfix), `Qos` (alle drei umgesetzt), `RateLimit` | nein |
-| `std-processors` | `Merge`, `Split` (nach Quelle, Partition, Topic) | nein |
-| `std-processors` | `Latest`, `Split` nach Key | Keyhash oder Typ |
+| `std-transforms` | `TopicRename`, `Partition` (Map, Prefix, Postfix, Auswahl mit `unmatched="drop"`), `Qos` (alle drei umgesetzt), `RateLimit` | nein |
+| `std-processors` | `Latest` (umgesetzt) | Keyhash oder Typ |
 | `std-field` | `Field` (setzen, kopieren, löschen), `Aggregate`, `Join` | ja |
 | `std-filter` | `Filter` mit Ausdrücken auf Metadaten und Feldern. Die Ausdruckssprache gehört dem Plugin, nicht dem Kern | für Felder ja |
 | `admin` | Statistik-Topics, Remote-Administration per DDS-Request/Reply | nein |
@@ -186,36 +185,36 @@ Die Einstufung „korrekt“ gilt erst, wenn die Abnahmetests aus Abschnitt 13 f
 - **Der Reader-Cache nimmt immer an.** Lehnt er ein Sample ab, stellt Cyclone es je nach internem Pfad endlos erneut zu oder verliert es ohne Meldung. Ist der Eingangspuffer voll, entscheidet deshalb der Cache selbst nach seiner Strategie und zählt die Verluste. Verlorene Writer verwirft er nie, sonst bliebe ihr Spiegel für immer bestehen. `drop-oldest` ist der Standard, weil die letzte Operation jeder Instanz als letzte verdrängt wird.
 - **Zuverlässige Quellen werden dadurch nicht gebremst.** Ist der Router dauerhaft zu langsam, gehen Samples verloren, auch bei `RELIABLE` mit `KEEP_ALL`. Das ist am Zähler sichtbar.
 - **Komponenten-Instanzen gehören zu genau einer Kante** und werden nur von deren Worker aufgerufen. Plugins brauchen deshalb keine eigene Synchronisierung, und es gibt kein Sessions- oder Thread-Pool-Konzept.
-- **Processors** haben einen eigenen Worker pro Instanz. Ihre Callbacks laufen nie gleichzeitig.
+- **Processors** bekommen ihre Daten über dieselben Kanten wie Routen, eine pro Input und Quelldomain. Ein eigener Thread pro Instanz bedient Timer und Liveliness. Ein Lock sorgt dafür, dass die Callbacks nie gleichzeitig laufen. Blockiert ein Output, stehen nur die Inputs dieses Processors.
 - **Discovery und `on_endpoint`** laufen ebenfalls auf dem Worker der Kante. Er hat einen einzigen Reader auf `DCPSPublication` für alle Bridges. Ein Reader oder Thread pro Bridge würde bei vielen Topics quadratisch Speicher kosten (siehe [Bericht](spike-report.md)).
 - **Preis des gemeinsamen Workers:** Blockiert ein Schreibaufruf, wartet die ganze Kante, also auch ihre anderen Topics. Andere Kanten laufen weiter.
 
 ### 6.4 Processors (n Inputs → m Outputs)
 
-Der Kern stellt für Processors nur das Gerüst bereit: Inputs, Outputs, Timer und Callbacks. Die eigentliche Logik steckt in Plugins.
+Processors sind für alles, was mit Routen nicht geht: Daten verrechnen, neue Daten erzeugen oder den Zeitpunkt des Sendens ändern. Der Kern stellt dafür nur das Gerüst bereit: Inputs, Outputs, einen Timer und Callbacks. Die eigentliche Logik steckt in Plugins.
 
-- **Inputs** wählen Topics per Pattern aus einer oder mehreren Domains aus.
-- **Outputs** sind deklariert: Domain, Topic, Partition, QoS und Typ. Der Typ ist „wie Input“ (opaque möglich) oder ein Typ aus `<Types>`. Neue Typen werden mit TypeInformation registriert.
-- **Ereignisse:** Daten auf einem Input, Input aktiv oder inaktiv, Timer.
+- **Inputs** wählen Topics per Pattern aus einer oder mehreren Domains aus. Intern ist jeder Input eine normale Kante, die statt in eine Zieldomain in den Processor liefert. Discovery, Typauflösung und Puffer sind damit dieselben.
+- **Outputs** haben eine Domain, optional einen Topic-Namen und Transforms, die Topic, Partition und QoS ändern. Transforms, die Samples ansehen, sind dort nicht erlaubt.
+- **Weiterleiten** (`dds_router_output_forward`): Wie bei einer Route steht für jeden Quell-Writer ein eigener Writer im Ziel, mit dessen QoS und Lebenszyklus. Das geht ohne Typ.
+- **Eigene Daten** (`dds_router_output_write`): Das Plugin legt den Typ mit seinem `idlc`-Deskriptor fest. Dafür gibt es einen Writer pro Output, die TypeInformation wird veröffentlicht.
+- **Ereignisse:** Sample, Quell-Writer verloren (letzte Gelegenheit, zurückgehaltene Samples weiterzuleiten, auch beim Beenden), Timer.
+- **Keine Ketten:** Was ein Processor schreibt, liest der Router nicht wieder ein, auch nicht in derselben Domain (Loop-Schutz, Abschnitt 6.2).
+
+**`Merge` und `Split` sind keine Processors.** Mit Routen geht beides besser, weil jeder Quell-Writer seinen Spiegel behält und damit Dispose, Unregister, Liveliness und Ownership stimmen. Zusammenführen: `from` mit mehreren Domains und `TopicRename`. Aufteilen: `<Partition unmatched="drop">` mit den gewünschten Partitionen, oder ein eigener Transform, der nach Inhalt verwirft. Siehe `examples/config/merge-split.xml`.
 
 ```xml
 <Processors>
-  <Merge name="all_status">
+  <Latest name="pose" period="1s">
+    <Input domains="d4,d5" topic="pose"/>
+    <Output domain="d9" topic="${source.name}/pose"/>
+  </Latest>
+
+  <FleetSummary name="summary" period="1s">
     <Input domains="d4,d5" topic="status"/>
-    <Output domain="d9" topic="fleet/status_raw"/>
-  </Merge>
-
-  <Split name="cmd_by_partition">
-    <Input domains="d3" topic="cmd"/>
-    <Output domain="d4" topic="cmd" partition="robot4"/>
-    <Output domain="d5" topic="cmd" partition="robot5"/>
-  </Split>
-
-  <Processor name="fleet_summary" component="fleet.summary">
-    <Input name="status" domains="d4,d5" topic="status"/>
-    <Output name="summary" domain="d9" topic="fleet/summary" type="fleet::Summary"/>
-    <Param name="period_ms">1000</Param>
-  </Processor>
+    <Output domain="d9" topic="fleet/summary">
+      <Qos><Durability kind="transient_local"/></Qos>
+    </Output>
+  </FleetSummary>
 </Processors>
 ```
 
@@ -305,7 +304,7 @@ Die XSD enthält die Elemente von `std_transforms`. Elemente anderer Plugins ken
 
 ## 8. Plugin-API
 
-**Umgesetzt** sind Laden, Registry, Transform-Komponenten, Parameter, Typen und der Zugriff auf Endpoints und Samples, serialisiert und als C-Struktur. Verbindlich ist der Header `dds/router/plugin.h`. `DDS_ROUTER_ABI_VERSION` ist 0, bis die Schnittstelle eingefroren wird. Die folgenden Abschnitte zeigen den geplanten Endzustand. Noch offen sind Processors sowie `ref`/`unref` und Quell-Metadaten von Samples, für die es noch keinen Nutzer gibt. Abweichungen, die sich beim Umsetzen ergeben haben:
+**Umgesetzt** sind Laden, Registry, Transform-Komponenten, Parameter, Typen und der Zugriff auf Endpoints und Samples, serialisiert und als C-Struktur. Verbindlich ist der Header `dds/router/plugin.h`. `DDS_ROUTER_ABI_VERSION` ist 0, bis die Schnittstelle eingefroren wird. Die folgenden Abschnitte zeigen den geplanten Endzustand. Processors sind ebenfalls umgesetzt (Abschnitt 8.3). Abweichungen, die sich beim Umsetzen ergeben haben:
 
 - Es gibt nur `PASS` und `DROP`. Dass etwas geändert wurde, weiß der Kern durch `set_cdr`.
 - Partitionen werden über das QoS-Objekt geändert (`dds_router_endpoint_qos`), eigene Funktionen dafür wären doppelt.
@@ -357,27 +356,27 @@ Aus diesen Flags leitet der Kern alles ab, was er beim Laden und beim Anlegen vo
 
 ### 8.3 Processor-Komponente
 
+Umgesetzt, verbindlich ist der Header. In Kürze:
+
 ```c
 typedef struct dds_router_processor_ops {
   uint32_t flags;
-  dds_return_t (*create)(const dds_router_params_t *params, dds_router_processor_t *proc, void **state);
-  void (*destroy)(void *state);
-  void (*on_input_enabled) (void *state, dds_router_input_t *in);
-  void (*on_input_disabled)(void *state, dds_router_input_t *in);
-  void (*on_data)  (void *state, dds_router_input_t *in, dds_router_sample_t *s);
-  void (*on_timer) (void *state, uint32_t timer_id);
+  dds_return_t (*create) (const dds_router_params_t *params, dds_router_processor_t *processor, void **state);
+  void (*destroy) (void *state);
+  void (*on_sample) (void *state, const dds_router_input_t *input, dds_router_sample_t *sample);
+  void (*on_source_lost) (void *state, const dds_router_input_t *input, dds_instance_handle_t writer);
+  void (*on_timer) (void *state);
 } dds_router_processor_ops_t;
-
-dds_router_input_t  *dds_router_processor_input (dds_router_processor_t *, const char *name);
-dds_router_output_t *dds_router_processor_output(dds_router_processor_t *, const char *name);
-dds_return_t dds_router_output_write_cdr  (dds_router_output_t *, const dds_router_sample_t *s);
-dds_return_t dds_router_output_write_typed(dds_router_output_t *, const void *data);
-dds_return_t dds_router_output_dispose    (dds_router_output_t *, const void *key_data);
-dds_return_t dds_router_output_unregister (dds_router_output_t *, const void *key_data);
-dds_return_t dds_router_timer_start(dds_router_processor_t *, uint32_t id, dds_duration_t period, bool periodic);
 ```
 
-Eine Lesefunktion für Caches (z. B. für Joins) gibt es im Kern nicht. Ein Processor hält sich die Samples, die er braucht, selbst mit `ref`.
+Abweichungen vom ersten Entwurf:
+
+- `on_source_lost` ersetzt `on_input_enabled` und `on_input_disabled`: Ein Processor muss wissen, wessen Daten nicht mehr gelten, nicht nur, ob ein Input noch irgendeinen Writer hat.
+- Es gibt einen periodischen Timer pro Instanz. Wer mehrere braucht, zählt selbst.
+- `dds_router_output_write` mit Status ersetzt `write_typed`, `dispose` und `unregister`.
+- `dds_router_sample_copy` ersetzt `ref`/`unref`. Die serialisierten Daten werden geteilt.
+
+Eine Lesefunktion für Caches (z. B. für Joins) gibt es im Kern nicht. Ein Processor hält sich die Samples, die er braucht, selbst als Kopie. `examples/aggregate_c` zeigt eine Aggregation.
 
 ### 8.4 Gemeinsame Accessoren
 
@@ -408,19 +407,18 @@ bool         dds_router_sample_has_type(const dds_router_sample_t *);
 const char  *dds_router_sample_type_name(const dds_router_sample_t *);
 dds_return_t dds_router_sample_get_cdr(const dds_router_sample_t *, const void **buf, size_t *sz);
 dds_return_t dds_router_sample_set_cdr(dds_router_sample_t *, const void *buf, size_t sz);
-dds_return_t dds_router_sample_as    (const dds_router_sample_t *, const dds_topic_descriptor_t *, const void **typed);
-dds_return_t dds_router_sample_as_mut(dds_router_sample_t *, const dds_topic_descriptor_t *, void **typed);
-dds_return_t dds_router_sample_commit(dds_router_sample_t *);
+dds_return_t dds_router_sample_get   (dds_router_sample_t *, const dds_topic_descriptor_t *, const void **data);
+dds_return_t dds_router_sample_set   (dds_router_sample_t *, const dds_topic_descriptor_t *, const void *data);
 
 /* Sample: Lebensdauer */
-dds_router_sample_t *dds_router_sample_ref  (dds_router_sample_t *);
-void                 dds_router_sample_unref(dds_router_sample_t *);
+dds_router_sample_t *dds_router_sample_copy (const dds_router_sample_t *);
+void                 dds_router_sample_free (dds_router_sample_t *);
 ```
 
 - **Statusbits statt einer exklusiven Sample-Art:** Kombinierte Operationen wie Write-Dispose bleiben erhalten.
-- **Geteilte Daten nur lesend:** `sample_as` liefert einen `const`-Zeiger auf die einmal dekodierten Daten. `sample_as_mut` legt beim ersten schreibenden Zugriff eine private Kopie für diese Kante an. `commit` serialisiert sie zurück. De- und Serialisieren übernimmt Cyclones Stream-Code.
-- **Konsistenz:** `set_cdr` macht bereits dekodierte Daten dieser Kante ungültig. Ein `set_cdr` nach `as_mut` ohne `commit` verwirft die Änderungen an der Kopie.
-- **Lebensdauer:** Ohne `ref` ist ein Sample nur während des Callbacks gültig. Mit `ref` gehaltene Samples gibt die Komponente mit `unref` frei, spätestens in `destroy`.
+- **Geteilte Daten nur lesend:** `sample_get` liefert einen `const`-Zeiger auf die einmal dekodierten Daten. Zum Ändern kopiert das Plugin die Struktur und übergibt sie an `sample_set`. De- und Serialisieren übernimmt Cyclones Stream-Code.
+- **Konsistenz:** `sample_set` und `set_cdr` ersetzen die Daten nur für diese Kante und machen vorher dekodierte ungültig.
+- **Lebensdauer:** Ein Sample ist nur während des Callbacks gültig. Wer es länger braucht, legt mit `sample_copy` eine Kopie an und gibt sie frei, spätestens in `destroy`. Die serialisierten Daten werden geteilt.
 - **Typprüfung:** siehe 5.1.
 - **Feldzugriff** über Feldpfade bietet der Kern nicht an. Den soll Cyclone bereitstellen (Abschnitt 10), Plugins nutzen ihn dann direkt.
 
@@ -512,7 +510,7 @@ cyclonedds-router/
 
 **Phase 2**
 - Typen vom Nutzer: `<TypeMap>`, IDL zur Laufzeit, Types-Plugins, typisierter Zugriff mit Typprüfung
-- Processor-Host, `std-processors` (`Merge`, `Split`, `Latest`), `RateLimit`
+- Processor-Host und `Latest` (umgesetzt), `RateLimit`
 - Statische Routen
 - Hot-Reload, `admin`-Plugin mit Statistik
 
@@ -538,7 +536,7 @@ Die Tests stammen überwiegend aus dem [Review](architecture-review.md) und lauf
 | T5 Typprüfung | Quelle ohne TypeInformation, in einer anderen Domain ein gleichnamiger, inkompatibler Typ | Der Typ aus der anderen Domain wird nicht verwendet. Ein von einem Plugin registrierter Typ gilt |
 | T6 Quellzuordnung und Fan-in | Überlappende Partitionen und Wildcards. Fan-in aus zwei Quellen ins selbe Topic und dieselbe Partition, mit und ohne `instances="shared"` | Pro Kante kommt nur eine Kopie an. Ohne `shared` wird die zweite Bridge mit Fehlermeldung verweigert. Mit sofort gelöschtem Writer landet nichts auf einer falschen Kante |
 | T7 Kante mit Typbedarf | TypeLookup verzögern. Ein ausgeschlossenes Sample geht an eine Kante mit `NEEDS_TYPE`-Filter und an eine reine Opaque-Kante | Nur die Opaque-Kante gibt es aus. Die Filter-Kante entsteht nach der Typauflösung, und der Filter greift |
-| T8 Geteilte Samples | Im Fan-out ändert eine Kante das Sample per `as_mut`. Ein Processor hält Samples mit `ref` und wird abgeschaltet | Die andere Kante ist byteweise gleich dem Original. AddressSanitizer meldet keine Fehler |
+| T8 Geteilte Samples | Im Fan-out ändert eine Kante das Sample per `sample_set`. Ein Processor hält Kopien von Samples und wird abgeschaltet | Die andere Kante ist byteweise gleich dem Original. AddressSanitizer meldet keine Fehler |
 | T9 Konfigurationsregeln | Bidirektionale Route mit einer `MODIFIES`-Komponente, `NEEDS_INSTANCE`-Komponente auf einem Topic ohne Key, Route in eine ungesicherte Domain | Alle drei werden beim Laden bzw. beim Anlegen der Bridge mit Routenname und Grund abgelehnt |
 | T10 Quell-Writer | Ein Quell-Writer mit registrierten Instanzen verschwindet bzw. verliert seine Liveliness | Der Spiegel wird gelöscht, die Instanzen am Ziel werden gemäß `WRITER_DATA_LIFECYCLE` der Quelle unregistert bzw. disposed. Mit angehaltenem Ausgang reaktiviert danach kein altes Sample die Instanz. Schreiben zwei Quell-Writer denselben Key, bleibt die Registrierung des zweiten bestehen |
 

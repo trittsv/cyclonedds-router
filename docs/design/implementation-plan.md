@@ -158,11 +158,19 @@ Parallelisierbar nach 2.3: 2.4 und 2.5. Nach 2.5: 2.6 und 2.7.
 | AP | Inhalt | Abnahme | Größe |
 |---|---|---|---|
 | 3.1 Typen vom Nutzer | `<Types>` (IDL zur Laufzeit über libidl und Dynamic Types), `<TypeMap>` für abweichende Namen. Types-Plugins und typisierter Zugriff sind mit 2.4 erledigt | T5, Beispiel `types_plugin/` | M |
-| 3.2 Processor-Host | Inputs, Outputs, Timer, eigener Worker pro Instanz, `write_cdr`/`write_typed`/`dispose`/`unregister`. Erweitert die ABI über die Größe der Ops-Strukturen und bricht v1 nicht | Unit- und Integrationstests | M |
-| 3.3 `std-processors` | `Merge`, `Split` (Quelle, Partition, Topic, Key), `Latest`, dazu `RateLimit` in `std-transforms` | Integrationstests | M |
+| 3.2 Processor-Host | Erledigt, siehe unten | Unit- und Integrationstests | M |
+| 3.3 `std-processors` | `Latest` ist erledigt. `Merge` und `Split` entfallen, das geht mit Routen (Architektur 6.4). Offen ist `RateLimit` in `std-transforms` | Integrationstests | S |
 | 3.4 Statische Routen | `<Topic>` legt Reader und Writer ohne Discovery an, der Typ kommt aus `<TypeMap>` | Integrationstest `TRANSIENT_LOCAL` | S |
 | 3.5 Hot-Reload | Diff zwischen alter und neuer Konfiguration, nur betroffene Routen neu aufbauen. Auslöser: SIGHUP und der Hook für das Admin-Plugin | Test: Route hinzufügen, ändern und entfernen ohne Unterbrechung der anderen | M |
 | 3.6 `admin`-Plugin, Statistik | Statistik-Topics aus den Zählern des Kerns, eigene IDL des Plugins | Integrationstest | S |
+
+**Stand AP 3.2 und 3.3:** Umgesetzt in `src/core/src/processor.c` und `src/plugins/std_processors`. Ergebnisse:
+
+- Ein Input ist eine vorhandene Kante mit dem Processor als Senke. Der Spiegel-Writer ist aus der Bridge nach `writer.c` ausgelagert und wird von den Outputs mitbenutzt.
+- Durchsatz und Latenz normaler Routen sind unverändert.
+- Nicht Teil davon: `Aggregate`, `Join` und `Split` nach Feldern ohne eigenes Plugin. Sie warten auf den generischen Feldzugriff (Architektur 10).
+- Ein Best-Effort-Writer an einem Output entsteht erst mit dem ersten weitergeleiteten Sample. Leser, die ihn noch nicht kennen, können dieses verpassen.
+- Statistikzähler der Processors sind noch nicht abrufbar (kommt mit dem Admin-Plugin).
 
 ## 7. Phase 4: Release 0.3
 
