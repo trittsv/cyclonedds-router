@@ -127,6 +127,13 @@ Fällt G1 negativ aus, wird zuerst die Architektur angepasst, bevor Phase 2 begi
 | 2.8 Beispiele und Doku | `examples/config/` (die Szenarien aus den Anforderungen), `examples/plugin_c/`, Sphinx-Gerüst, Benutzerhandbuch für Konfiguration und Plugin-API | 2.6, 2.7 | Beispiele laufen in der CI | M |
 | 2.9 Release 0.1 | Windows in der CI-Matrix, Installation und CPack, Versionierung, Changelog | alle | Pakete bauen auf allen drei Plattformen | S |
 
+**Stand AP 2.1, 2.2 und 2.7:** Umgesetzt in `src/core/src/config.c`, `router.c` und `src/tool/main.c`. Das Programm verbindet Domains per Konfigurationsdatei (Fan-out, Fan-in, Mesh, Include/Exclude auf Topic-Namen). Noch offen:
+
+- 2.1: Komponenten und ihre Parameter (mit 2.5), Prüfung der Security-Policy, `queue` und `overflow` sind noch nicht pro Topic einstellbar
+- 2.2: Filter auf Typ- und Partitionsnamen
+- 2.3: Fan-in-Regel `instances="shared"`. Bis dahin teilen sich mehrere Quellen im selben Ziel-Topic die Instanzen ohne Warnung
+- 2.7: Windows-Teil (Signalbehandlung) ist geschrieben, aber nie gebaut worden
+
 Parallelisierbar nach 2.3: 2.4 und 2.5. Nach 2.5: 2.6 und 2.7.
 
 ## 6. Phase 3: Release 0.2

@@ -232,6 +232,8 @@ Plugins können ein XSD-Fragment für ihre Elemente mitliefern. Damit lässt sic
 
 ### 7.2 Gesamtbeispiel
 
+**Umgesetzt** sind bisher `Domains`, `Route` und `Mesh` mit `Include`/`Exclude` auf Topic-Namen, `queue` und `overflow`. Alles andere lehnt der Router beim Laden mit Datei, Zeile und Namen des Elements ab. Er ignoriert nichts stillschweigend.
+
 ```xml
 <CycloneDDSRouter xmlns="https://cdds.io/router/config">
   <Domains>
@@ -295,6 +297,10 @@ Plugins können ein XSD-Fragment für ihre Elemente mitliefern. Damit lässt sic
 - Die Reihenfolge der Komponenten in einer Route entspricht der Reihenfolge in der Pipeline.
 - **Laden wie bei Cyclone, aber per Parameter:** Die Konfiguration kommt nur über die Kommandozeile, `cyclonedds-router -c <quelle>`, keine Umgebungsvariable. `-c` darf mehrfach angegeben werden und nimmt wie `CYCLONEDDS_URI` Dateien (`file://…` oder Pfad) oder Inline-XML an. Mehrere Quellen werden in der angegebenen Reihenfolge zusammengeführt, `${VAR}` wird wie bei Cyclone expandiert.
 - Die Cyclone-Konfiguration einer Domain wird unverändert übernommen (inline als `<CycloneDDS>` oder per `config="…"`), es gibt keine eigene Syntax für Netzwerk- oder Discovery-Einstellungen.
+- `CYCLONEDDS_URI` wirkt auf den Router nicht. Variablen in Attributen des Routers haben Cyclones Syntax (`${NAME}`, `${NAME:-Standard}`). In der eingebetteten Cyclone-Konfiguration löst Cyclone sie selbst auf.
+- Ohne `Include` leitet eine Route alle Topics weiter. `Exclude` hat Vorrang.
+- Eine Route, bei der eine Domain Quelle und Ziel ist, wird abgelehnt. Dafür gibt es `<Mesh>`.
+- Passt ein Topic auf mehrere Routen zwischen denselben Domains, leitet es jede davon weiter.
 - Die XSD des Kerns liegt unter `etc/cyclonedds-router.xsd`.
 - `<Admin>` ist die Konfiguration des `admin`-Plugins.
 
