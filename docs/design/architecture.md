@@ -104,7 +104,7 @@ Sie werden mit dem Executable ausgeliefert, sind aber eigene Bibliotheken.
 | Bedarf | Cyclone-Mechanismus |
 |---|---|
 | Typ der Quelle beschaffen | `dds_create_topic_descriptor(DDS_FIND_SCOPE_GLOBAL, …)` mit TypeLookup |
-| Typ zur Laufzeit aus IDL | libidl, `dds_dynamic_type`, `dds_create_topic_descriptor` |
+| Typ zur Laufzeit aus IDL | libidl (Parser und XTypes-Metadaten wie `idlc`), `dds_create_topic_descriptor` |
 | Typisiert de- und serialisieren | Cyclones Stream-Code über den Topic-Deskriptor |
 | Loop-Schutz | `DDS_IGNORELOCAL_PARTICIPANT` |
 | Lebenszyklus, Liveliness, Ownership der Quell-Writer | gespiegelter Writer pro Quell-Writer. Wird er gelöscht, unregistert bzw. disposed Cyclone dessen Instanzen selbst (`WRITER_DATA_LIFECYCLE`) |
@@ -116,10 +116,12 @@ Sie werden mit dem Executable ausgeliefert, sind aber eigene Bibliotheken.
 ### 5.1 Woher Typen kommen
 
 1. **Von der Quelle:** Hat der Quell-Writer eine TypeInformation, löst Cyclone den Typ per TypeLookup auf.
-2. **Vom Nutzer:** Ein Plugin registriert von `idlc` erzeugte Typen (`dds_router_register_type`). Sie gelten für Writer ohne TypeInformation, deren Typname gleich ist. Später kommt IDL zur Laufzeit dazu.
+2. **Vom Nutzer:** Eine IDL-Datei (`<Idl file="…"/>`, ohne Kompilieren) oder ein Plugin, das von `idlc` erzeugte Typen registriert (`dds_router_register_type`). Sie gelten für Writer ohne TypeInformation, deren Typname gleich ist. Weicht er ab, ordnet `<TypeMap>` einem Topic den Typ zu. Hat der Writer eine TypeInformation, wird ein Typ vom Nutzer nur verwendet, wenn die Typ-ID übereinstimmt. Das hilft, wenn niemand auf TypeLookup antwortet.
 3. **Sonst opaque.**
 
-Typen anderer Endpoints werden nicht übernommen, auch nicht bei gleichem Namen. Die Verwaltung von Herkunft und Kandidaten wäre teure Speziallogik. Für einen vom Nutzer registrierten Typ reicht der gleiche Name dagegen: Ohne TypeInformation vergleicht auch DDS selbst nur ihn, und der Nutzer hat den Typ ausdrücklich bereitgestellt. Ein `<TypeMap>` wird erst nötig, wenn die Namen voneinander abweichen.
+Typen anderer Endpoints werden nicht übernommen, auch nicht bei gleichem Namen. Die Verwaltung von Herkunft und Kandidaten wäre teure Speziallogik. Für einen vom Nutzer registrierten Typ reicht der gleiche Name dagegen: Ohne TypeInformation vergleicht auch DDS selbst nur ihn, und der Nutzer hat den Typ ausdrücklich bereitgestellt.
+
+**IDL zur Laufzeit** (`src/core/src/idl.c`): `libidl` parst die Datei und erzeugt dieselben Metadaten, die `idlc` in den Deskriptor schreibt. Daraus macht Cyclone beim Start den Deskriptor. Der Präprozessor steckt dagegen im Programm `idlc` und nicht in der Bibliothek. Der Router kennt deshalb nur `#include`, Include-Guards und `#pragma once`. Alles andere wird mit Datei und Zeile abgelehnt, dafür kann man die Ausgabe von `idlc -E` angeben. Fehler in IDL-Dateien findet schon `--check`.
 
 **Wann der Typ beschafft wird:** Nur wenn er gebraucht wird, denn die Daten warten so lange. Das ist der Fall, wenn
 
@@ -200,6 +202,13 @@ Processors sind für alles, was mit Routen nicht geht: Daten verrechnen, neue Da
 - **Ereignisse:** Sample, Quell-Writer verloren (letzte Gelegenheit, zurückgehaltene Samples weiterzuleiten, auch beim Beenden), Timer.
 - **Keine Ketten:** Was ein Processor schreibt, liest der Router nicht wieder ein, auch nicht in derselben Domain (Loop-Schutz, Abschnitt 6.2).
 
+**Adapter: Datensenken und Datenquellen außerhalb von DDS** (HTTP, MQTT, Datenbank, Datei). Dafür braucht der Kern keine eigene Schnittstelle, ein Adapter ist ein Processor in einem Plugin:
+
+- **Senke (DDS → außen):** ein Processor ohne `Output`. `on_sample` bekommt jedes Sample, serialisiert oder als C-Struct. Das geht heute schon. `on_sample` darf aber nicht auf das Netz warten, denn solange stehen alle Inputs dieses Processors. Das Plugin muss also kopieren (`dds_router_sample_copy`) und in einem eigenen Thread senden.
+- **Quelle (außen → DDS):** ein Processor ohne `Input`, der mit `dds_router_output_write` schreibt. Heute geht das nur aus den Callbacks, also im Takt des Timers. Es fehlt eine Möglichkeit, den Processor aus einem Thread des Plugins zu wecken.
+- **Geplant (AP 3.7):** eine Funktion zum Wecken, eine begrenzte Warteschlange als Hilfe für Plugins und ein HTTP-Beispiel. HTTP selbst kommt nie in den Kern.
+- **Format:** Ein Plugin mit eigenem Typ baut sein JSON selbst. JSON für beliebige Typen braucht den generischen Feldzugriff (Abschnitt 10).
+
 **`Merge` und `Split` sind keine Processors.** Mit Routen geht beides besser, weil jeder Quell-Writer seinen Spiegel behält und damit Dispose, Unregister, Liveliness und Ownership stimmen. Zusammenführen: `from` mit mehreren Domains und `TopicRename`. Aufteilen: `<Partition unmatched="drop">` mit den gewünschten Partitionen, oder ein eigener Transform, der nach Inhalt verwirft. Siehe `examples/config/merge-split.xml`.
 
 ```xml
@@ -228,7 +237,7 @@ Die XSD enthält die Elemente von `std_transforms`. Elemente anderer Plugins ken
 
 ### 7.2 Gesamtbeispiel
 
-**Umgesetzt** sind bisher `Plugins`, `Domains`, `Route` und `Mesh` mit `Include`/`Exclude` auf Topic-Namen, `queue`, `overflow` und Transform-Komponenten, darunter `TopicRename`, `Partition` und `Qos`. Alles andere lehnt der Router beim Laden mit Datei, Zeile und Namen des Elements ab. Er ignoriert nichts stillschweigend.
+**Umgesetzt** sind bisher `Plugins`, `Types`, `Domains`, `Processors`, `Route` und `Mesh` mit `Include`/`Exclude` auf Topic-Namen, `queue`, `overflow` und Transform-Komponenten, darunter `TopicRename`, `Partition` und `Qos`. Alles andere lehnt der Router beim Laden mit Datei, Zeile und Namen des Elements ab. Er ignoriert nichts stillschweigend.
 
 ```xml
 <CycloneDDSRouter xmlns="https://cdds.io/router/config">
@@ -253,9 +262,9 @@ Die XSD enthält die Elemente von `std_transforms`. Elemente anderer Plugins ken
   </Plugins>
 
   <Types>
-    <Idl file="types/legacy.idl"/>
+    <Idl file="types/legacy.idl"/>                   <!-- relativ zu dieser Datei -->
+    <TypeMap topic="legacy/pose" type="legacy::Pose"/>
   </Types>
-  <TypeMap topic="legacy/pose" type="legacy::Pose"/>
 
   <Routes>
     <Route name="fanout" from="d3" to="d4,d5" queue="256" overflow="drop-oldest">
@@ -459,7 +468,7 @@ Was allgemein nützlich ist, soll in Cyclone entstehen und nicht im Router. Bis 
 | **Keyhash für eigene Sertypes:** `ddsi_serdata_keyhash_from_fragchain` exportieren. Einem Sertype erlauben, keinen Keyhash zu liefern | alle eigenen Sertypes (z. B. Bindings für andere Sprachen) | Offset direkt aus `ddsi_rdata` lesen (Struktur ist im installierten Header). Ist der Key unbekannt, wird die Ersatznummer gesendet |
 | **Im Header deklarierte Funktionen exportieren:** `ddsrt_dlopen`, `ddsrt_expand_vars` | Plugins und Werkzeuge außerhalb von Cyclone | Kleine eigene Funktionen |
 | **Generischer Feldzugriff bzw. DynamicData in C** über das TypeObject | Werkzeuge, Bindings, Content-Filter | Keiner. `std-field` und Feldfilter warten darauf, Plugins können solange typisiert über `sample_get` arbeiten |
-| **Topic-Deskriptor aus IDL zur Laufzeit** als Bibliotheksfunktion (libidl + Dynamic Types) | Werkzeuge, Bindings für Skriptsprachen | Kleiner Adapter im Type Resolver |
+| **Topic-Deskriptor aus IDL zur Laufzeit** als Bibliotheksfunktion, mit dem Präprozessor von `idlc` | Werkzeuge, Bindings für Skriptsprachen | `idl.c`: Metadaten von libidl, `#include` und Include-Guards selbst behandelt, Deskriptor über ein kurzlebiges Topic |
 
 ## 11. Repository-Struktur
 
@@ -511,6 +520,7 @@ cyclonedds-router/
 **Phase 2**
 - Typen vom Nutzer: `<TypeMap>`, IDL zur Laufzeit, Types-Plugins, typisierter Zugriff mit Typprüfung
 - Processor-Host und `Latest` (umgesetzt), `RateLimit`
+- Adapter für Datensenken und -quellen außerhalb von DDS, Beispiel HTTP
 - Statische Routen
 - Hot-Reload, `admin`-Plugin mit Statistik
 
@@ -580,7 +590,7 @@ Stand der Recherche: 2026-12. Einträge mit „?“ sind nicht verifiziert und v
 | Feldtransformation per Konfiguration | ja, Plugin (Phase 3) | ja (Field Transformation) | nein | nein | nein |
 | Transform-Plugins | C-API | C/C++ | nein | nein | nein |
 | Processors n→m (Aggregation, Split, Join) | ja, Plugins | ja | nein | nein | nein |
-| Nicht-DDS-Anbindung | nein | ja (Adapter) | nein | ja (über Zenoh) | nein |
+| Nicht-DDS-Anbindung | ja, als Plugin (Phase 2) | ja (Adapter) | nein | ja (über Zenoh) | nein |
 | n:m / Mesh | ja | ja | ja (alle an alle) | über das Zenoh-Netz | 1:1 pro Bridge |
 | WAN / NAT | über Cyclone-Config | ja | ja | Kernstärke | nein |
 | Threading | Worker pro Kante | Sessions, konfigurierbar | intern | intern | nein |
@@ -594,4 +604,4 @@ Stand der Recherche: 2026-12. Einträge mit „?“ sind nicht verifiziert und v
   - IDL direkt zur Laufzeit statt Konvertierung nach XML
   - Variablen in Mappings
   - n:m als Normalfall
-- **Bewusst nicht:** WAN/NAT-Traversal und Nicht-DDS-Protokolle. Dafür gibt es Zenoh im selben Ökosystem. Die Doku sollte zeigen, wie man beides kombiniert.
+- **Bewusst nicht im Kern:** WAN/NAT-Traversal und andere Protokolle. Protokolle lassen sich als Plugin anbinden (Abschnitt 6.4). Für WAN gibt es Zenoh im selben Ökosystem. Die Doku sollte zeigen, wie man beides kombiniert.

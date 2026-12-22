@@ -157,12 +157,20 @@ Parallelisierbar nach 2.3: 2.4 und 2.5. Nach 2.5: 2.6 und 2.7.
 
 | AP | Inhalt | Abnahme | Größe |
 |---|---|---|---|
-| 3.1 Typen vom Nutzer | `<Types>` (IDL zur Laufzeit über libidl und Dynamic Types), `<TypeMap>` für abweichende Namen. Types-Plugins und typisierter Zugriff sind mit 2.4 erledigt | T5, Beispiel `types_plugin/` | M |
+| 3.1 Typen vom Nutzer | Erledigt, siehe unten | T5, Beispiel `examples/config/types.xml` | M |
 | 3.2 Processor-Host | Erledigt, siehe unten | Unit- und Integrationstests | M |
 | 3.3 `std-processors` | `Latest` ist erledigt. `Merge` und `Split` entfallen, das geht mit Routen (Architektur 6.4). Offen ist `RateLimit` in `std-transforms` | Integrationstests | S |
 | 3.4 Statische Routen | `<Topic>` legt Reader und Writer ohne Discovery an, der Typ kommt aus `<TypeMap>` | Integrationstest `TRANSIENT_LOCAL` | S |
 | 3.5 Hot-Reload | Diff zwischen alter und neuer Konfiguration, nur betroffene Routen neu aufbauen. Auslöser: SIGHUP und der Hook für das Admin-Plugin | Test: Route hinzufügen, ändern und entfernen ohne Unterbrechung der anderen | M |
 | 3.6 `admin`-Plugin, Statistik | Statistik-Topics aus den Zählern des Kerns, eigene IDL des Plugins | Integrationstest | S |
+| 3.7 Adapter (Datensenken und -quellen) | Processor aus einem Thread des Plugins wecken, begrenzte Warteschlange als Hilfe für Plugins, Beispiel `examples/http_c/`: Samples per HTTP senden und empfangene Daten nach DDS schreiben (Architektur 6.4). HTTP nur im Plugin, nicht im Kern | Integrationstest mit lokalem HTTP-Server. Ist dieser langsam oder weg, laufen Inputs und andere Routen ungestört weiter | M |
+
+**Stand AP 3.1:** Umgesetzt in `src/core/src/idl.c` und `registry.c`. Ergebnisse:
+
+- Dynamic Types werden nicht gebraucht. `libidl` erzeugt aus der Datei dieselben Metadaten wie `idlc`, im Test Byte für Byte gleich (Vererbung, Unions, Enums, Bitmasks, optionale Felder, rekursive Typen, `#pragma keylist`).
+- Der Präprozessor von `idlc` ist nicht in der Bibliothek. Unterstützt werden `#include`, Include-Guards und `#pragma once`, für alles andere die Ausgabe von `idlc -E`.
+- `libidl` schreibt seine Fehlermeldungen direkt nach stderr, nicht ins Log von Cyclone.
+- Ob Cyclone aus den Metadaten einen Deskriptor erzeugen kann, zeigt sich erst beim Start und nicht mit `--check`, weil es dafür einen Participant braucht.
 
 **Stand AP 3.2 und 3.3:** Umgesetzt in `src/core/src/processor.c` und `src/plugins/std_processors`. Ergebnisse:
 
@@ -191,7 +199,7 @@ Läuft ab Phase 1 neben der Implementierung her. Jeder Beitrag hat im Router ein
 |---|---|---|
 | Reader, der jede Operation liefert, bzw. stabile RHC-Schnittstelle | nach dem Spike, mit dem Spike-Code als Beleg | eigener RHC aus AP 1.1 |
 | Keyhash an einen eigenen Sertype durchreichen | sobald der Spike den Bedarf bestätigt | Einschränkungen nach Architektur 5.3 |
-| Topic-Deskriptor aus IDL zur Laufzeit als Bibliotheksfunktion | mit AP 3.1 | Adapter im Type Resolver |
+| Topic-Deskriptor aus IDL zur Laufzeit als Bibliotheksfunktion, mit Präprozessor | jetzt, der Bedarf ist mit AP 3.1 belegt | `idl.c` |
 | Generischer Feldzugriff in C | früh anstoßen, weil Phase 4.1 darauf wartet | keiner, Plugins arbeiten solange typisiert |
 
 ## 9. Querschnittsthemen
