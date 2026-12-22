@@ -8,9 +8,172 @@
 //
 // SPDX-License-Identifier: EPL-2.0 OR BSD-3-Clause
 
+#include <assert.h>
+#include <string.h>
+
+#include "dds/dds.h"
+#include "dds/ddsrt/heap.h"
+#include "dds/ddsrt/io.h"
+#include "dds/ddsrt/log.h"
 #include "dds/router/router.h"
+
+#include "dds__router_config.h"
+#include "dds__router_edge.h"
+
+struct edge_node {
+  char *name;
+  struct dds__router_edge *edge;
+};
+
+struct dds_router {
+  struct dds__router_config config;
+  bool running;
+  dds_entity_t *domains; /* same indices as config.domains */
+  dds_entity_t *participants;
+  uint32_t n_edges;
+  struct edge_node *edges;
+};
 
 const char *dds_router_version (void)
 {
   return DDS_ROUTER_VERSION;
+}
+
+static dds_return_t create_domain (struct dds_router *r, uint32_t idx)
+{
+  const struct dds__router_config_domain *domain = &r->config.domains[idx];
+  if ((r->domains[idx] = dds_create_domain (domain->id, domain->cyclonedds)) < 0)
+  {
+    DDS_ERROR ("domain %s: can't be created: %s\n", domain->name, dds_strretcode (r->domains[idx]));
+    return r->domains[idx];
+  }
+  /* A single one for each domain, see dds__router_edge.h */
+  dds_qos_t *qos = dds_create_qos ();
+  dds_qset_entity_name (qos, "cyclonedds-router");
+  r->participants[idx] = dds_create_participant (domain->id, qos, NULL);
+  dds_delete_qos (qos);
+  if (r->participants[idx] < 0)
+  {
+    DDS_ERROR ("domain %s: can't create participant: %s\n", domain->name, dds_strretcode (r->participants[idx]));
+    return r->participants[idx];
+  }
+  return DDS_RETCODE_OK;
+}
+
+static bool accept_topic (void *arg, const char *topic_name)
+{
+  return dds__router_config_route_accepts (arg, topic_name);
+}
+
+static dds_return_t create_edge (struct dds_router *r, struct dds__router_config_route *route, uint32_t from, uint32_t to)
+{
+  struct edge_node en;
+  (void) ddsrt_asprintf (&en.name, "%s (%s to %s)", route->name, r->config.domains[from].name, r->config.domains[to].name);
+  const struct dds__router_edge_config config = {
+    .name = en.name,
+    .source = r->participants[from],
+    .target = r->participants[to],
+    .accept_topic = accept_topic,
+    .accept_topic_arg = route,
+    .max_samples = route->queue,
+    .overflow = route->overflow
+  };
+  const dds_return_t rc = dds__router_edge_new (&en.edge, &config);
+  if (rc != DDS_RETCODE_OK)
+  {
+    DDS_ERROR ("%s: can't be created: %s\n", en.name, dds_strretcode (rc));
+    ddsrt_free (en.name);
+    return rc;
+  }
+  r->edges = ddsrt_realloc (r->edges, (r->n_edges + 1) * sizeof (*r->edges));
+  r->edges[r->n_edges++] = en;
+  return DDS_RETCODE_OK;
+}
+
+static dds_return_t create_entities (struct dds_router *r)
+{
+  dds_return_t rc;
+  for (uint32_t i = 0; i < r->config.n_domains; i++)
+    if ((rc = create_domain (r, i)) != DDS_RETCODE_OK)
+      return rc;
+  for (uint32_t i = 0; i < r->config.n_routes; i++)
+  {
+    struct dds__router_config_route *route = &r->config.routes[i];
+    for (uint32_t j = 0; j < route->from.n; j++)
+      for (uint32_t k = 0; k < route->to.n; k++)
+        if (route->from.idx[j] != route->to.idx[k] && (rc = create_edge (r, route, route->from.idx[j], route->to.idx[k])) != DDS_RETCODE_OK)
+          return rc;
+  }
+  for (uint32_t i = 0; i < r->n_edges; i++)
+    if ((rc = dds__router_edge_start (r->edges[i].edge)) != DDS_RETCODE_OK)
+      return rc;
+  return DDS_RETCODE_OK;
+}
+
+static void delete_entities (struct dds_router *r)
+{
+  for (uint32_t i = 0; i < r->n_edges; i++)
+  {
+    dds__router_edge_free (r->edges[i].edge);
+    ddsrt_free (r->edges[i].name);
+  }
+  ddsrt_free (r->edges);
+  r->edges = NULL;
+  r->n_edges = 0;
+  for (uint32_t i = 0; i < r->config.n_domains; i++)
+  {
+    if (r->domains[i] > 0)
+      (void) dds_delete (r->domains[i]);
+    r->domains[i] = r->participants[i] = 0;
+  }
+}
+
+dds_return_t dds_router_create (dds_router_t **router, uint32_t n_sources, const char * const *sources)
+{
+  if (router == NULL || n_sources == 0 || sources == NULL)
+    return DDS_RETCODE_BAD_PARAMETER;
+  struct dds_router *r = ddsrt_malloc (sizeof (*r));
+  memset (r, 0, sizeof (*r));
+  const dds_return_t rc = dds__router_config_init (&r->config, n_sources, sources);
+  if (rc != DDS_RETCODE_OK)
+  {
+    ddsrt_free (r);
+    return rc;
+  }
+  r->domains = ddsrt_calloc (r->config.n_domains, sizeof (*r->domains));
+  r->participants = ddsrt_calloc (r->config.n_domains, sizeof (*r->participants));
+  *router = r;
+  return DDS_RETCODE_OK;
+}
+
+dds_return_t dds_router_start (dds_router_t *router)
+{
+  if (router == NULL)
+    return DDS_RETCODE_BAD_PARAMETER;
+  if (router->running)
+    return DDS_RETCODE_PRECONDITION_NOT_MET;
+  const dds_return_t rc = create_entities (router);
+  if (rc != DDS_RETCODE_OK)
+    delete_entities (router);
+  router->running = (rc == DDS_RETCODE_OK);
+  return rc;
+}
+
+void dds_router_stop (dds_router_t *router)
+{
+  if (router == NULL || !router->running)
+    return;
+  delete_entities (router);
+  router->running = false;
+}
+
+void dds_router_delete (dds_router_t *router)
+{
+  if (router == NULL)
+    return;
+  dds_router_stop (router);
+  dds__router_config_fini (&router->config);
+  ddsrt_free (router->domains);
+  ddsrt_free (router->participants);
+  ddsrt_free (router);
 }

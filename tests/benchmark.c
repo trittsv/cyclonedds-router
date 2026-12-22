@@ -217,7 +217,7 @@ static bool accept_topic (void *arg, const char *name)
 static struct dds__router_edge *create_edge (dds_entity_t source, dds_entity_t target)
 {
   const struct dds__router_edge_config config = {
-    .source = source, .target = target, .accept_topic = accept_topic,
+    .name = "benchmark", .source = source, .target = target, .accept_topic = accept_topic,
     .max_samples = 10000, .overflow = DDS__ROUTER_OVERFLOW_DROP_OLDEST
   };
   struct dds__router_edge *e;

@@ -1,0 +1,39 @@
+<!--
+  Copyright(c) 2026 Contributors to the Eclipse Foundation
+
+  This program and the accompanying materials are made available under the
+  terms of the Eclipse Public License v. 2.0 which is available at
+  http://www.eclipse.org/legal/epl-2.0, or the Eclipse Distribution License
+  v. 1.0 which is available at
+  http://www.eclipse.org/org/documents/edl-v10.php.
+
+  SPDX-License-Identifier: EPL-2.0 OR BSD-3-Clause
+-->
+<!-- Forwards sensor data from domain 3 to 4 and 5, and everything from 4 and 5 to 9.
+
+     Data that was forwarded into a domain isn't forwarded from there. For the sensor data to
+     arrive in domain 9 as well, add d9 to the first route. -->
+<CycloneDDSRouter xmlns="https://cdds.io/router/config">
+  <Domains>
+    <Domain name="d3" id="3">
+      <!-- Any configuration of Cyclone DDS. An external file is possible as well: config="d3.xml" -->
+      <CycloneDDS>
+        <Domain>
+          <General>
+            <AllowMulticast>spdp</AllowMulticast>
+          </General>
+        </Domain>
+      </CycloneDDS>
+    </Domain>
+    <Domain name="d4" id="4"/>
+    <Domain name="d5" id="5"/>
+    <Domain name="d9" id="9"/>
+  </Domains>
+  <Routes>
+    <Route name="sensors" from="d3" to="d4,d5" queue="256" overflow="drop-oldest">
+      <Include topic="rt/sensor/*"/>
+      <Exclude topic="rt/sensor/debug*"/>
+    </Route>
+    <Route name="collect" from="d4,d5" to="d9"/>
+  </Routes>
+</CycloneDDSRouter>

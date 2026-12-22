@@ -160,9 +160,10 @@ static void add_bridge (struct dds__router_edge *e, const struct dds__router_wri
   dds_return_t rc = dds__router_bridge_new (&bridge, &config);
   if (rc != DDS_RETCODE_OK)
   {
-    DDS_ERROR ("%s: creating the bridge failed: %s\n", group->topic_name, dds_strretcode (rc));
+    DDS_ERROR ("%s: can't forward topic %s: %s\n", e->config.name, group->topic_name, dds_strretcode (rc));
     return;
   }
+  DDS_INFO ("%s: forwarding topic %s, type %s\n", e->config.name, group->topic_name, group->type_name);
   struct bridge_node *bn = ddsrt_malloc (sizeof (*bn));
   bn->bridge = bridge;
   bn->active = true;
@@ -170,7 +171,7 @@ static void add_bridge (struct dds__router_edge *e, const struct dds__router_wri
   bn->unused = false;
   if ((rc = dds_waitset_attach (e->waitset, dds__router_bridge_reader (bridge), (dds_attach_t) bn)) != DDS_RETCODE_OK)
   {
-    DDS_ERROR ("%s: attaching to waitset failed: %s\n", group->topic_name, dds_strretcode (rc));
+    DDS_ERROR ("%s: can't forward topic %s: %s\n", e->config.name, group->topic_name, dds_strretcode (rc));
     dds__router_bridge_free (bridge);
     ddsrt_free (bn);
     return;
@@ -185,6 +186,7 @@ static void add_bridge (struct dds__router_edge *e, const struct dds__router_wri
 static void remove_bridge (struct dds__router_edge *e, struct bridge_node **pbn)
 {
   struct bridge_node *bn = *pbn;
+  DDS_INFO ("%s: no longer forwarding topic %s, type %s\n", e->config.name, dds__router_bridge_group (bn->bridge)->topic_name, dds__router_bridge_group (bn->bridge)->type_name);
   struct dds__router_bridge_stats stats;
   (void) dds_waitset_detach (e->waitset, dds__router_bridge_reader (bn->bridge));
   ddsrt_mutex_lock (&e->lock);

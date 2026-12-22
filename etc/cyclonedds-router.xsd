@@ -1,0 +1,101 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Copyright(c) 2026 Contributors to the Eclipse Foundation
+
+  This program and the accompanying materials are made available under the
+  terms of the Eclipse Public License v. 2.0 which is available at
+  http://www.eclipse.org/legal/epl-2.0, or the Eclipse Distribution License
+  v. 1.0 which is available at
+  http://www.eclipse.org/org/documents/edl-v10.php.
+
+  SPDX-License-Identifier: EPL-2.0 OR BSD-3-Clause
+-->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns="https://cdds.io/router/config"
+           targetNamespace="https://cdds.io/router/config" elementFormDefault="qualified">
+  <xs:element name="CycloneDDSRouter">
+    <xs:annotation><xs:documentation>Configuration of the router. It can be split over multiple files.</xs:documentation></xs:annotation>
+    <xs:complexType>
+      <xs:choice minOccurs="1" maxOccurs="unbounded">
+        <xs:element name="Domains" type="domains"/>
+        <xs:element name="Routes" type="routes"/>
+      </xs:choice>
+    </xs:complexType>
+  </xs:element>
+
+  <xs:complexType name="domains">
+    <xs:sequence>
+      <xs:element name="Domain" minOccurs="0" maxOccurs="unbounded">
+        <xs:complexType>
+          <xs:sequence>
+            <xs:element name="CycloneDDS" minOccurs="0">
+              <xs:annotation><xs:documentation>Configuration of Cyclone DDS for this domain, see its documentation. Takes precedence over the attribute "config".</xs:documentation></xs:annotation>
+              <xs:complexType>
+                <xs:sequence>
+                  <xs:any minOccurs="0" maxOccurs="unbounded" processContents="skip"/>
+                </xs:sequence>
+                <xs:anyAttribute processContents="skip"/>
+              </xs:complexType>
+            </xs:element>
+          </xs:sequence>
+          <xs:attribute name="name" type="xs:string" use="required"/>
+          <xs:attribute name="id" type="xs:string" use="required">
+            <xs:annotation><xs:documentation>DDS domain id, unique. Like all attributes it can contain variables: ${NAME} or ${NAME:-default}.</xs:documentation></xs:annotation>
+          </xs:attribute>
+          <xs:attribute name="config" type="xs:string">
+            <xs:annotation><xs:documentation>File with the configuration of Cyclone DDS</xs:documentation></xs:annotation>
+          </xs:attribute>
+        </xs:complexType>
+      </xs:element>
+    </xs:sequence>
+  </xs:complexType>
+
+  <xs:complexType name="routes">
+    <xs:choice minOccurs="0" maxOccurs="unbounded">
+      <xs:element name="Route">
+        <xs:annotation><xs:documentation>Forwards from each domain in "from" to each one in "to"</xs:documentation></xs:annotation>
+        <xs:complexType>
+          <xs:complexContent>
+            <xs:extension base="route">
+              <xs:attribute name="from" type="xs:string" use="required"/>
+              <xs:attribute name="to" type="xs:string" use="required"/>
+            </xs:extension>
+          </xs:complexContent>
+        </xs:complexType>
+      </xs:element>
+      <xs:element name="Mesh">
+        <xs:annotation><xs:documentation>Forwards from each domain to all others</xs:documentation></xs:annotation>
+        <xs:complexType>
+          <xs:complexContent>
+            <xs:extension base="route">
+              <xs:attribute name="domains" type="xs:string" use="required"/>
+            </xs:extension>
+          </xs:complexContent>
+        </xs:complexType>
+      </xs:element>
+    </xs:choice>
+  </xs:complexType>
+
+  <xs:complexType name="route">
+    <xs:choice minOccurs="0" maxOccurs="unbounded">
+      <xs:element name="Include" type="pattern">
+        <xs:annotation><xs:documentation>Topics to forward, all if there is no such element</xs:documentation></xs:annotation>
+      </xs:element>
+      <xs:element name="Exclude" type="pattern">
+        <xs:annotation><xs:documentation>Topics not to forward, takes precedence over Include</xs:documentation></xs:annotation>
+      </xs:element>
+    </xs:choice>
+    <xs:attribute name="name" type="xs:string" use="required"/>
+    <xs:attribute name="queue" type="xs:string" default="1000">
+      <xs:annotation><xs:documentation>Maximum number of samples waiting to be forwarded, for each topic</xs:documentation></xs:annotation>
+    </xs:attribute>
+    <xs:attribute name="overflow" type="xs:string" default="drop-oldest">
+      <xs:annotation><xs:documentation>Which samples to discard if the queue is full: drop-oldest or drop-newest</xs:documentation></xs:annotation>
+    </xs:attribute>
+  </xs:complexType>
+
+  <xs:complexType name="pattern">
+    <xs:attribute name="topic" type="xs:string" use="required">
+      <xs:annotation><xs:documentation>Name of the topic, * matches any number of characters and ? a single one</xs:documentation></xs:annotation>
+    </xs:attribute>
+  </xs:complexType>
+</xs:schema>

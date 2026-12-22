@@ -21,16 +21,29 @@ target_link_libraries(test_common PUBLIC
   ucunit test_types test_types_no_type_info CycloneDDS::ddsc)
 
 add_cunit_executable(cunit_router
+  config.c
   edge.c
   events.c
   harness.c
   reader_cache.c
+  router.c
   sertype.c)
 target_link_libraries(cunit_router PRIVATE test_common router_objects)
 
 add_test(NAME tool_version COMMAND cyclonedds-router --version)
 set_tests_properties(tool_version PROPERTIES
   PASS_REGULAR_EXPRESSION "cyclonedds-router ${PROJECT_VERSION}")
+
+file(GLOB example_configs "${PROJECT_SOURCE_DIR}/examples/config/*.xml")
+find_program(XMLLINT xmllint)
+foreach(config ${example_configs})
+  get_filename_component(name "${config}" NAME_WE)
+  add_test(NAME example_${name} COMMAND cyclonedds-router --check -c "${config}")
+  if(XMLLINT)
+    add_test(NAME example_${name}_schema COMMAND
+      ${XMLLINT} --noout --schema "${PROJECT_SOURCE_DIR}/etc/cyclonedds-router.xsd" "${config}")
+  endif()
+endforeach()
 
 # The public headers must be usable from C++, compiling is the test
 check_language(CXX)

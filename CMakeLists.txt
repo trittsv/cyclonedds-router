@@ -96,6 +96,13 @@ if(BUILD_TESTING)
   add_subdirectory(tests)
 endif()
 
+install(
+  FILES etc/cyclonedds-router.xsd
+  DESTINATION "${CMAKE_INSTALL_DATADIR}/cyclonedds-router" COMPONENT bin)
+install(
+  DIRECTORY examples/config
+  DESTINATION "${CMAKE_INSTALL_DATADIR}/cyclonedds-router/examples" COMPONENT bin)
+
 set(CMAKE_INSTALL_CMAKEDIR "${CMAKE_INSTALL_LIBDIR}/cmake/${PROJECT_NAME}")
 configure_package_config_file(
   "${CMAKE_CURRENT_LIST_DIR}/PackageConfig.cmake.in"

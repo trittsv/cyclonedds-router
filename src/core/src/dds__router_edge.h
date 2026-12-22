@@ -35,6 +35,7 @@ extern "C" {
 struct dds__router_edge;
 
 struct dds__router_edge_config {
+  const char *name;    /* for messages, must remain valid */
   dds_entity_t source; /* participant */
   dds_entity_t target; /* participant */
   /* Returns whether to forward a topic, called by the thread of the edge */

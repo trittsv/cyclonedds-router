@@ -29,6 +29,7 @@ static bool accept_topic (void *arg, const char *topic_name)
 static struct dds__router_edge *create_edge (dds_entity_t source, dds_entity_t target, char *topic_name, bool request_keyhash, uint32_t max_samples, enum dds__router_overflow overflow)
 {
   const struct dds__router_edge_config config = {
+    .name = "test",
     .source = source,
     .target = target,
     .accept_topic = accept_topic,

@@ -11,6 +11,9 @@
 #ifndef DDS_ROUTER_ROUTER_H
 #define DDS_ROUTER_ROUTER_H
 
+#include <stdint.h>
+
+#include "dds/dds.h"
 #include "dds/router/export.h"
 #include "dds/router/version.h"
 
@@ -26,6 +29,50 @@ extern "C" {
  * @returns Version as a string, e.g. "0.1.0"
  */
 DDS_ROUTER_EXPORT const char *dds_router_version (void);
+
+/** A router, functions for the same one must not be called at the same time */
+typedef struct dds_router dds_router_t;
+
+/**
+ * @brief Creates a router from its configuration
+ *
+ * This only reads and validates the configuration, nothing happens in any DDS domain until it is
+ * started. Errors are logged using the log functions of Cyclone DDS.
+ *
+ * @param[out] router     the new router
+ * @param[in]  n_sources  number of sources
+ * @param[in]  sources    each is the name of a file, optionally preceded by "file://", or XML starting
+ *                        with a '<'. The domains and routes of all of them are combined.
+ *
+ * @returns DDS_RETCODE_OK, or DDS_RETCODE_BAD_PARAMETER if the configuration is invalid
+ */
+DDS_ROUTER_EXPORT dds_return_t dds_router_create (dds_router_t **router, uint32_t n_sources, const char * const *sources);
+
+/**
+ * @brief Starts forwarding data
+ *
+ * This creates the domains in Cyclone DDS, which must not exist in the process yet. Their
+ * configuration only comes from that of the router, CYCLONEDDS_URI is not used.
+ *
+ * @param[in] router  the router
+ *
+ * @returns DDS_RETCODE_OK, or an error code in which case the router is not running
+ */
+DDS_ROUTER_EXPORT dds_return_t dds_router_start (dds_router_t *router);
+
+/**
+ * @brief Stops forwarding data and deletes the domains, it can be started again
+ *
+ * @param[in] router  the router
+ */
+DDS_ROUTER_EXPORT void dds_router_stop (dds_router_t *router);
+
+/**
+ * @brief Stops the router if needed, then frees it
+ *
+ * @param[in] router  the router
+ */
+DDS_ROUTER_EXPORT void dds_router_delete (dds_router_t *router);
 
 #if defined (__cplusplus)
 }
