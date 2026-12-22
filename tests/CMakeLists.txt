@@ -39,3 +39,9 @@ if(CMAKE_CXX_COMPILER)
   add_library(test_headers_cxx OBJECT headers.cpp)
   target_link_libraries(test_headers_cxx PRIVATE router)
 endif()
+
+# Not a test: it is to be run manually on an otherwise idle system, using an optimized build
+if(UNIX)
+  add_executable(router_benchmark benchmark.c)
+  target_link_libraries(router_benchmark PRIVATE test_types router_objects)
+endif()
