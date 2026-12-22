@@ -1,0 +1,15 @@
+build/
+build-*/
+/.deps/
+*~
+*#*
+.cproject
+.project
+.settings/
+.vs/
+.vscode/
+.zed
+.cache
+.clangd
+compile_commands.json
+**/.DS_Store
