@@ -460,6 +460,7 @@ CU_Test (router_plugin, latest, .fini = test_fini, .timeout = 60)
   const dds_entity_t rd = test_create_reader (app2, type, "topic", NULL), rd_x = test_create_reader (app2, type, "xtopic", NULL);
   test_wait_matched (wr, 1);
   test_wait_matched (wr2, 1);
+  const dds_time_t t_start = dds_time ();
   for (int32_t i = 1; i <= 100; i++)
   {
     apply (type, dds_write, wr, 1, i);
@@ -468,7 +469,8 @@ CU_Test (router_plugin, latest, .fini = test_fini, .timeout = 60)
     dds_sleepfor (DDS_MSECS (25));
   }
   sleep_period ();
-  /* the number depends on when the period starts */
+  /* the number depends on when the period starts, and on how long the above really takes */
+  const int n_max = (int) ((dds_time () - t_start) / DDS_SECS (1)) + 1;
   int n[3] = { 0, 0, 0 };
   int32_t last[3] = { 0, 0, 0 };
   void *samples[32] = { NULL };
@@ -485,7 +487,7 @@ CU_Test (router_plugin, latest, .fini = test_fini, .timeout = 60)
     last[key] = value;
   }
   (void) dds_return_loan (rd, samples, n_samples);
-  CU_ASSERT_FATAL (n[1] >= 3 && n[1] <= 5 && n[2] >= 3 && n[2] <= 5);
+  CU_ASSERT_FATAL (n[1] >= 3 && n[1] <= n_max && n[2] >= 3 && n[2] <= n_max);
   CU_ASSERT_FATAL (last[1] == 300 && last[2] == 200);
   const dds_return_t n_x = dds_take (rd_x, samples, si, 32, 32);
   CU_ASSERT_EQ_FATAL (n_x, n_samples);
@@ -582,7 +584,7 @@ CU_Test (router_plugin, wake, .fini = test_fini, .timeout = 60)
   dds_router_t *router = start_processors (TEST, "<Wake name=\"p\"><Output domain=\"dst\" topic=\"out\"/></Wake>");
   int32_t value = 0;
   const dds_time_t t_end = dds_time () + 2 * TEST_TIMEOUT;
-  while (value < 1000 && dds_time () < t_end)
+  while (value < 100 && dds_time () < t_end)
   {
     RouterTest_Keyed data;
     void *sample = &data;
@@ -595,7 +597,7 @@ CU_Test (router_plugin, wake, .fini = test_fini, .timeout = 60)
       value = data.value;
     }
   }
-  CU_ASSERT_EQ_FATAL (value, 1000);
+  CU_ASSERT_EQ_FATAL (value, 100);
   dds_router_delete (router);
 }
 

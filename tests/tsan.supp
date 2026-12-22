@@ -3,7 +3,10 @@
 # suppressed: "race" would also hide the races in router code that is called by Cyclone.
 race_top:libddsc
 
-# On Linux the topmost function is the one of the sanitizer that replaces pthread_mutex_lock. This also hides
-# using a mutex of the router while it is created or destroyed, but nothing else.
+# On Linux the topmost function is the one of the sanitizer that replaces e.g. pthread_mutex_lock or memcmp,
+# therefore these need the function in Cyclone that calls it. For the mutexes this also hides using one of the
+# router while it is created or destroyed.
 race:^ddsrt_mutex_lock$
 race:^ddsrt_mutex_destroy$
+race:^serdata_builtin_eqkey$
+race:^all_entities_compare$

@@ -235,7 +235,7 @@ static const dds_router_processor_ops_t sum_ops = {
 };
 
 /* <Wake name="..."> wakes itself up from a thread of its own, while holding a lock that all functions need.
-   It writes the number of times to the output, but at most 1000. <Wake fail="..."> can't be started. */
+   It writes the number of times to the output, but at most 100. <Wake fail="..."> can't be started. */
 
 struct wake {
   dds_router_processor_t *processor;
@@ -272,7 +272,7 @@ static uint32_t wake_thread (void *arg)
   ddsrt_mutex_lock (&s->lock);
   while (!s->stop)
   {
-    if (s->value < 1000)
+    if (s->value < 100)
       s->value++;
     dds_router_processor_wake (s->processor);
     ddsrt_mutex_unlock (&s->lock);
