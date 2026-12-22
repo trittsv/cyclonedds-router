@@ -1,0 +1,77 @@
+name: build
+
+on:
+  push:
+    branches: ["master"]
+  pull_request:
+    branches: ["master"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CYCLONEDDS_VERSION: "11.1.0"
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        config:
+          - { name: "Linux gcc Release", os: "ubuntu-24.04", build_type: "Release", sanitizer: "none", cc: "gcc", cxx: "g++" }
+          - { name: "Linux gcc Debug ASan+UBSan", os: "ubuntu-24.04", build_type: "Debug", sanitizer: "address,undefined", cc: "gcc", cxx: "g++" }
+          - { name: "Linux clang Debug TSan", os: "ubuntu-24.04", build_type: "Debug", sanitizer: "thread", cc: "clang", cxx: "clang++" }
+          - { name: "macOS clang Release", os: "macos-14", build_type: "Release", sanitizer: "none", cc: "clang", cxx: "clang++" }
+          - { name: "macOS clang Debug ASan+UBSan", os: "macos-14", build_type: "Debug", sanitizer: "address,undefined", cc: "clang", cxx: "clang++" }
+    name: ${{ matrix.config.name }}
+    runs-on: ${{ matrix.config.os }}
+    env:
+      CC: ${{ matrix.config.cc }}
+      CXX: ${{ matrix.config.cxx }}
+    steps:
+      - uses: actions/checkout@v6.0.2
+
+      - name: Cache Cyclone DDS
+        id: cache
+        uses: actions/cache@v4
+        with:
+          path: cyclonedds-install
+          key: cyclonedds-${{ env.CYCLONEDDS_VERSION }}-${{ matrix.config.os }}-${{ matrix.config.cc }}-${{ matrix.config.sanitizer }}
+
+      # Built with the same sanitizers as the router: the thread sanitizer reports false positives
+      # if it doesn't know about the synchronization inside Cyclone DDS
+      - name: Build Cyclone DDS
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          git clone --depth 1 --branch "$CYCLONEDDS_VERSION" https://github.com/eclipse-cyclonedds/cyclonedds.git
+          cmake -S cyclonedds -B cyclonedds/build \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DCMAKE_INSTALL_PREFIX="$PWD/cyclonedds-install" \
+            -DSANITIZER="$SANITIZER" \
+            -DBUILD_DDSPERF=OFF
+          cmake --build cyclonedds/build --parallel 4 --target install
+        env:
+          SANITIZER: ${{ matrix.config.sanitizer }}
+          ASAN_OPTIONS: detect_leaks=0 # idlc is run during the build
+
+      - name: Configure
+        run: |
+          cmake -S . -B build \
+            -DCMAKE_BUILD_TYPE=${{ matrix.config.build_type }} \
+            -DCMAKE_PREFIX_PATH="$PWD/cyclonedds-install" \
+            -DCMAKE_INSTALL_PREFIX="$PWD/install" \
+            -DSANITIZER=${{ matrix.config.sanitizer }} \
+            -DBUILD_TESTING=ON \
+            -DWERROR=ON
+
+      - name: Build
+        run: cmake --build build --parallel 4 --target install
+        env:
+          ASAN_OPTIONS: detect_leaks=0 # idlc is run during the build
+
+      - name: Test
+        run: ctest --test-dir build --parallel 4 --output-on-failure
+        env:
+          UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+          TSAN_OPTIONS: suppressions=${{ github.workspace }}/tests/tsan.supp
