@@ -26,7 +26,7 @@ extern "C" {
  *
  * This can differ from DDS_ROUTER_VERSION, which is the version that was compiled against.
  *
- * @returns Version as a string, e.g. "0.1.0"
+ * @returns Version as a string, e.g. "11.1.0"
  */
 DDS_ROUTER_EXPORT const char *dds_router_version (void);
 

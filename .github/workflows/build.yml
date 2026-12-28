@@ -3,6 +3,7 @@ name: build
 on:
   push:
     branches: ["**"]
+    tags: ["[0-9]*"]
   pull_request:
     branches: ["master"]
   workflow_dispatch:
@@ -15,7 +16,8 @@ defaults:
     shell: bash
 
 env:
-  CYCLONEDDS_VERSION: "11.1.0"
+  # A release is built with the release of Cyclone DDS that has the same version, everything else with master
+  CYCLONEDDS_VERSION: ${{ github.ref_type == 'tag' && github.ref_name || 'master' }}
 
 jobs:
   build:
@@ -42,19 +44,24 @@ jobs:
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libcurl4-openssl-dev
 
+      - name: Get Cyclone DDS
+        id: cyclonedds
+        run: |
+          git clone --depth 1 --branch "$CYCLONEDDS_VERSION" https://github.com/eclipse-cyclonedds/cyclonedds.git
+          echo "commit=$(git -C cyclonedds rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
       - name: Cache Cyclone DDS
         id: cache
         uses: actions/cache@v6.1.0
         with:
           path: cyclonedds-install
-          key: cyclonedds-${{ env.CYCLONEDDS_VERSION }}-${{ matrix.config.os }}-${{ matrix.config.cc }}-${{ matrix.config.build_type }}-${{ matrix.config.sanitizer != 'none' }}
+          key: cyclonedds-${{ steps.cyclonedds.outputs.commit }}-${{ matrix.config.os }}-${{ matrix.config.cc }}-${{ matrix.config.build_type }}-${{ matrix.config.sanitizer != 'none' }}
 
       # Built with the same sanitizers as the router: the thread sanitizer reports false positives
       # if it doesn't know about the synchronization inside Cyclone DDS
       - name: Build Cyclone DDS
         if: steps.cache.outputs.cache-hit != 'true'
         run: |
-          git clone --depth 1 --branch "$CYCLONEDDS_VERSION" https://github.com/eclipse-cyclonedds/cyclonedds.git
           cmake -S cyclonedds -B cyclonedds/build \
             -DCMAKE_BUILD_TYPE=RelWithDebInfo \
             -DCMAKE_INSTALL_PREFIX="$PWD/cyclonedds-install" \

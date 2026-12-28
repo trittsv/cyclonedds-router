@@ -10,7 +10,8 @@
 # SPDX-License-Identifier: EPL-2.0 OR BSD-3-Clause
 #
 cmake_minimum_required(VERSION 3.16)
-project(CycloneDDS-Router VERSION 0.1.0 LANGUAGES C)
+# Always the version of the Cyclone DDS it is for
+project(CycloneDDS-Router VERSION 11.1.0 LANGUAGES C)
 
 set(default_build_type "RelWithDebInfo")
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
@@ -37,10 +38,10 @@ set(CMAKE_C_STANDARD_REQUIRED TRUE)
 
 # The router uses interfaces of Cyclone DDS that are installed but not covered by its
 # compatibility promise (the reader history cache and sertype/serdata), which is why it
-# requires a specific minor version.
-set(CYCLONEDDS_REQUIRED_VERSION "11.1")
+# requires the same minor version.
+set(CYCLONEDDS_REQUIRED_VERSION "${PROJECT_VERSION_MAJOR}.${PROJECT_VERSION_MINOR}")
 find_package(CycloneDDS ${CYCLONEDDS_REQUIRED_VERSION} REQUIRED)
-if(NOT CycloneDDS_VERSION MATCHES "^11\\.1\\.")
+if(NOT CycloneDDS_VERSION MATCHES "^${PROJECT_VERSION_MAJOR}\\.${PROJECT_VERSION_MINOR}\\.")
   message(FATAL_ERROR "Cyclone DDS ${CYCLONEDDS_REQUIRED_VERSION}.x is required, found ${CycloneDDS_VERSION}")
 endif()
 

@@ -1,12 +1,12 @@
 name: package
 
-# Builds the archives for download. A tag "v<version>" also creates a draft of a release with these, for
-# somebody to check and publish it.
+# Builds the archives for download. A tag, which is the version, also creates a draft of a release with
+# these, for somebody to check and publish it.
 
 on:
   push:
     branches: ["**"]
-    tags: ["v*"]
+    tags: ["[0-9]*"]
   pull_request:
     branches: ["master"]
   workflow_dispatch:
@@ -19,7 +19,8 @@ defaults:
     shell: bash
 
 env:
-  CYCLONEDDS_VERSION: "11.1.0"
+  # A release is built with the release of Cyclone DDS that has the same version, everything else with master
+  CYCLONEDDS_VERSION: ${{ github.ref_type == 'tag' && github.ref_name || 'master' }}
 
 jobs:
   package:
@@ -39,7 +40,7 @@ jobs:
 
       - name: Check the version
         if: github.ref_type == 'tag'
-        run: grep -q "^project(CycloneDDS-Router VERSION ${GITHUB_REF_NAME#v} " CMakeLists.txt
+        run: grep -qF "project(CycloneDDS-Router VERSION $GITHUB_REF_NAME " CMakeLists.txt
 
       - name: Get Cyclone DDS
         run: git clone --depth 1 --branch "$CYCLONEDDS_VERSION" https://github.com/eclipse-cyclonedds/cyclonedds.git
@@ -77,6 +78,6 @@ jobs:
           cd archives
           sha256sum cyclonedds-router-* > SHA256SUMS
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft --verify-tag \
-            --title "Cyclone DDS Router ${GITHUB_REF_NAME#v}" --generate-notes cyclonedds-router-* SHA256SUMS
+            --title "Cyclone DDS Router $GITHUB_REF_NAME" --generate-notes cyclonedds-router-* SHA256SUMS
         env:
           GH_TOKEN: ${{ github.token }}

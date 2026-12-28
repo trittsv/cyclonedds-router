@@ -144,10 +144,12 @@ come from an IDL file, or a plugin can register them (`dds_router_register_type`
 
 ## Building
 
-The router requires CMake 3.16, a C99 compiler and an installed Cyclone DDS 11.1:
+The router requires CMake 3.16, a C99 compiler and an installed Cyclone DDS. It always has the version
+of the Cyclone DDS it is for: `master` is built with the `master` of Cyclone DDS, and a release with the
+release of the same version, e.g. `git clone --branch 11.1.0` for both.
 
 ```bash
-git clone --branch 11.1.0 https://github.com/eclipse-cyclonedds/cyclonedds.git
+git clone https://github.com/eclipse-cyclonedds/cyclonedds.git
 cmake -S cyclonedds -B cyclonedds/build -DCMAKE_INSTALL_PREFIX=<install-location>
 cmake --build cyclonedds/build --target install
 ```
@@ -166,7 +168,8 @@ Options:
   built with it as well, and `TSAN_OPTIONS=suppressions=<path-to>/tests/tsan.supp`
 
 `scripts/package.sh` builds the archive for download and `scripts/test-package.sh` checks it. GitHub
-Actions does this for all platforms, and for a tag `v<version>` creates a draft of a release.
+Actions does this for all platforms. A tag has the same name as the one of Cyclone DDS that it is built
+with, e.g. `11.1.0`, and also creates a draft of a release.
 
 ## Contributing
 

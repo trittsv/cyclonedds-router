@@ -29,11 +29,11 @@ Phase 0  Gerüst + Test-Harness
    │
 Phase 1  Datenpfad-Spike ──▶ Gate G1 (T1–T4, Entscheidungen) ──┐
    │                                                            │  parallel:
-Phase 2  MVP (Release 0.1)                                      │  Upstream-Track
+Phase 2  MVP (Release 11.1.0)                                   │  Upstream-Track
    │                                                            │  mit Cyclone
-Phase 3  Typen vom Nutzer, Processors, Admin (0.2)              │
+Phase 3  Typen vom Nutzer, Processors, Admin                    │
    │                                                            │
-Phase 4  Feldzugriff-Plugins, Remote-Admin (0.3) ◀──────────────┘  (wartet auf Feldzugriff)
+Phase 4  Feldzugriff-Plugins, Remote-Admin       ◀──────────────┘  (wartet auf Feldzugriff)
 ```
 
 ## 3. Phase 0: Gerüst und Test-Harness
@@ -113,7 +113,7 @@ Weiter zu Phase 2 nur, wenn:
 
 Fällt G1 negativ aus, wird zuerst die Architektur angepasst, bevor Phase 2 beginnt.
 
-## 5. Phase 2: MVP (Release 0.1)
+## 5. Phase 2: MVP (Release 11.1.0)
 
 | AP | Inhalt | Abhängig von | Abnahme | Größe |
 |---|---|---|---|---|
@@ -125,16 +125,17 @@ Fällt G1 negativ aus, wird zuerst die Architektur angepasst, bevor Phase 2 begi
 | 2.6 `std-transforms` | `TopicRename`, `Partition` (Map, Prefix, Postfix), `Qos` als eigene Plugin-Bibliothek, inklusive XSD-Fragment | 2.5 | Integrationstests je Komponente, Partition-Beispiel aus den Anforderungen | M |
 | 2.7 CLI | `cyclonedds-router -c <quelle>` (mehrfach möglich, Datei oder Inline-XML wie bei `CYCLONEDDS_URI`, aber ohne Umgebungsvariable), `--check` (nur validieren), Log-Level, sauberes Beenden bei SIGINT/SIGTERM, Exit-Codes | 2.1 | Smoke-Test in der CI | S |
 | 2.8 Beispiele und Doku | `examples/config/` (die Szenarien aus den Anforderungen), `examples/plugin_c/`, Sphinx-Gerüst, Benutzerhandbuch für Konfiguration und Plugin-API | 2.6, 2.7 | Beispiele laufen in der CI | M |
-| 2.9 Release 0.1 | Umgesetzt, siehe unten. Offen: Pakete für macOS auf GitHub bauen, Release veröffentlichen | alle | Pakete bauen auf allen drei Plattformen | S |
+| 2.9 Release 11.1.0 | Umgesetzt, siehe unten. Offen: Release veröffentlichen | alle | Pakete bauen auf allen drei Plattformen | S |
 
 **Stand AP 2.9:** Umgesetzt in `scripts/package.sh`, `scripts/test-package.sh` und `.github/workflows/package.yml`. Ergebnisse:
 
 - Ein Archiv je Plattform (Linux x86_64 und aarch64, macOS arm64, Windows x86_64) mit Router, Plugins, Cyclone, `idlc`, Headern und Beispielen. Es läuft nach dem Entpacken an jedem Ort, auch zum Bauen eigener Plugins.
 - Cyclone ist mit DDS Security gebaut und braucht dafür OpenSSL 3. Auf macOS und Windows liegt es bei, unter Linux wird das des Systems benutzt. **Folge:** Bei Sicherheitslücken in OpenSSL braucht es für macOS und Windows ein neues Paket.
 - Gebaut wird unter Linux auf Ubuntu 22.04, damit die Pakete auch auf anderen Distributionen laufen (ab glibc 2.35).
-- Ein Tag `v<Version>` erzeugt den Entwurf eines Releases mit Prüfsummen. Veröffentlichen muss ihn ein Mensch.
+- **Version:** Der Router hat immer die Version des Cyclone DDS, für das er ist. Branches werden mit dem `master` von Cyclone gebaut, ein Tag mit dem gleichnamigen Tag von Cyclone. Ändert Cyclone auf `master` die Minor- oder Major-Version, bricht CMake ab, bis der Router nachzieht.
+- Ein Tag wie `11.1.0` erzeugt den Entwurf eines Releases mit Prüfsummen. Veröffentlichen muss ihn ein Mensch.
 - Die macOS-Programme sind nicht mit einer Apple-Entwickler-ID signiert, macOS warnt deshalb nach dem Herunterladen.
-- Auf GitHub laufen die Tests unter Linux (auch mit Address- und Thread-Sanitizer) und Windows, ebenso Bau und Test der Pakete dafür. Das macOS-Paket ist nur lokal geprüft, weil für macOS oft kein Runner frei war. Unter Windows gibt es keine HTTP-Tests, und Compiler-Warnungen sind dort noch keine Fehler.
+- Auf GitHub laufen die Tests unter Linux (auch mit Address- und Thread-Sanitizer), Windows und macOS, ebenso Bau und Test der Pakete. Für macOS ist oft kein Runner frei, dann bricht GitHub die Jobs nach 15 Minuten ab. Unter Windows gibt es keine HTTP-Tests, und Compiler-Warnungen sind dort noch keine Fehler.
 
 **Stand AP 2.4:** Umgesetzt in `src/core/src/type.c` und `edge.c`, dazu aus AP 3.1 die Types-Plugins und der typisierte Zugriff. Ergebnisse:
 
@@ -162,7 +163,7 @@ Fällt G1 negativ aus, wird zuerst die Architektur angepasst, bevor Phase 2 begi
 
 Parallelisierbar nach 2.3: 2.4 und 2.5. Nach 2.5: 2.6 und 2.7.
 
-## 6. Phase 3: Release 0.2
+## 6. Phase 3: Typen vom Nutzer, Processors, Admin
 
 | AP | Inhalt | Abnahme | Größe |
 |---|---|---|---|
@@ -198,7 +199,7 @@ Parallelisierbar nach 2.3: 2.4 und 2.5. Nach 2.5: 2.6 und 2.7.
 - Das Beispiel braucht libcurl. Fehlt es, werden das Beispiel und seine Tests nicht gebaut. Die Tests gibt es nur für Unix.
 - Der Router ignoriert `SIGPIPE`, sonst könnte eine Bibliothek in einem Plugin ihn beenden, wenn die Gegenseite die Verbindung schließt.
 
-## 7. Phase 4: Release 0.3
+## 7. Phase 4: Feldzugriff-Plugins, Remote-Admin
 
 | AP | Inhalt | Voraussetzung | Größe |
 |---|---|---|---|
